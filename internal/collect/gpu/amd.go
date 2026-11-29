@@ -23,7 +23,7 @@ func commandOutput(name string, args ...string) ([]byte, error) {
 }
 
 func scrapeAMD() Reading {
-	out, err := commandOutput("amd-smi", "metric", "--usage", "--temp", "--power", "--clock", "--memory", "--json")
+	out, err := commandOutput("amd-smi", "metric", "--usage", "--temp", "--power", "--clock", "-m", "--json")
 	if err != nil {
 		return Reading{}
 	}
@@ -34,8 +34,9 @@ func scrapeAMD() Reading {
 // {"gpu_data": [...]} wrapper (ROCm 7.0 and newer) and the top-level array
 // (ROCm 6.x). Values can be numbers, numeric strings, {"value": ...} objects,
 // or "N/A". Utilization, temperature, and clock are averaged over the GPUs
-// that report them. Power is summed. Memory fields are only present when
-// amd-smi supports the --memory flag.
+// that report them. Power is summed. The VRAM section only appears when
+// amd-smi metric runs with the --mem-usage flag, and reports MB under
+// mem_usage.used_vram and mem_usage.total_vram.
 func parseAMDSMIMetrics(out []byte) Reading {
 	reading := Reading{}
 	gpus := amdSMIGPUs(out)
@@ -81,13 +82,11 @@ func parseAMDSMIMetrics(out []byte) Reading {
 			clockN++
 		}
 		if v, ok := firstAMDValue(gpu,
-			[]string{"memory", "vram_used"},
-			[]string{"memory", "used"}); ok {
+			[]string{"mem_usage", "used_vram"}); ok {
 			stat.VRAMUsedMB = v
 		}
 		if v, ok := firstAMDValue(gpu,
-			[]string{"memory", "total_memory"},
-			[]string{"memory", "total"}); ok {
+			[]string{"mem_usage", "total_vram"}); ok {
 			stat.VRAMTotalMB = v
 		}
 		reading.GPUs = append(reading.GPUs, stat)
