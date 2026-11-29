@@ -1339,18 +1339,23 @@ async function refresh() {
       vramUsed += g.vram_used_mb; vramTotal += g.vram_total_mb;
       utilSum += g.util_pct; tempSum += g.temp_c; powerSum += g.power_w;
     }
+    const cardTemp = model !== 'all' && cardGpus.length ? tempSum / cardGpus.length : last.gpu_temp_c;
     if (model !== 'all' && cardGpus.length) {
       setValue('gpu_util', (utilSum / cardGpus.length).toFixed(0));
-      setValue('gpu_temp', (tempSum / cardGpus.length).toFixed(0));
+      setValue('gpu_temp', cardTemp.toFixed(0));
       setValue('gpu_power', powerSum.toFixed(1));
     }
     if (vramTotal > 0) {
       setValue('gpu_mem', ((vramUsed / vramTotal) * 100).toFixed(0));
       setText(document.getElementById('gpu_mem_gb'), `${(vramUsed / 1024).toFixed(1)} / ${(vramTotal / 1024).toFixed(1)} GB`);
       setCardLevel('gpu_mem', (vramUsed / vramTotal) * 100, 80, 92);
+    } else {
+      setValue('gpu_mem', '–');
+      setText(document.getElementById('gpu_mem_gb'), '');
+      setCardLevel('gpu_mem', 0, 80, 92);
     }
 
-    setCardLevel('gpu_temp', last.gpu_temp_c, 75, 85);
+    setCardLevel('gpu_temp', cardTemp, 75, 85);
     setCardLevel('kv_cache', last.kv_cache_pct, 80, 93);
     setCardLevel('waiting', last.waiting, 1, 4);
     setCardLevel('cpu_util', last.cpu_util_pct, 70, 90);

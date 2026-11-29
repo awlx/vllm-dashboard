@@ -1,6 +1,8 @@
 package process
 
 import (
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,11 +30,32 @@ func Attribute(models []config.Model, pids []int) map[int]string {
 	return AttributeAt(procRoot, models, pids)
 }
 
-// AttributeAt is Attribute with an explicit /proc root, for tests.
+// remoteHostMetrics reports whether the metrics URL of the model points at
+// another host. The name of such a model comes from a remote /v1/models
+// response, so it must not claim a local process that serves the same
+// model name. This mirrors the remote-model guard of the process data
+// collection; both should share one helper once their branches merge.
+func remoteHostMetrics(model config.Model) bool {
+	parsed, err := url.ParseRequestURI(model.MetricsURL)
+	if err != nil {
+		return false
+	}
+	host := parsed.Hostname()
+	if host == "localhost" {
+		return false
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return !(ip != nil && (ip.IsLoopback() || ip.IsUnspecified()))
+}
+
+// AttributeAt is Attribute with an explicit /proc root, for tests. Models
+// whose metrics URL points at another host are excluded: their served model
+// name comes from a remote /v1/models response and must not claim a local
+// process on a coinciding name.
 func AttributeAt(root string, models []config.Model, pids []int) map[int]string {
 	known := map[string]string{}
 	for _, model := range models {
-		if model.Key == "" {
+		if model.Key == "" || remoteHostMetrics(model) {
 			continue
 		}
 		if model.Name != "" {

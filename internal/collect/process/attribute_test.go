@@ -71,3 +71,21 @@ func TestAttributeUnknownServer(t *testing.T) {
 		t.Fatalf("server of an unknown model = %q, want %q", got[100], OtherModel)
 	}
 }
+
+// A remote node model whose served name matches a local server must not
+// claim the local process; the local model with the same name wins.
+func TestAttributeSkipsRemoteModels(t *testing.T) {
+	root := t.TempDir()
+	writeProc(t, root, 1, []string{"/sbin/init"}, 0)
+	server := []string{"vllm", "serve", "Qwen/Qwen3-4B-Instruct", "--port", "8000"}
+	writeProc(t, root, 100, server, 1)
+
+	models := []config.Model{
+		{Key: "qwen3-4b-instruct", Name: "Qwen/Qwen3-4B-Instruct", MetricsURL: "http://127.0.0.1:8000/metrics"},
+		{Key: "gpu1", Name: "Qwen/Qwen3-4B-Instruct", MetricsURL: "http://gpu1.example.com:8003/metrics"},
+	}
+	got := AttributeAt(root, models, []int{100})
+	if got[100] != "qwen3-4b-instruct" {
+		t.Fatalf("local server = %q, want local model key, got remote claim", got[100])
+	}
+}

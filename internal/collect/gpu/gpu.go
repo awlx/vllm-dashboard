@@ -2,6 +2,9 @@
 package gpu
 
 import (
+	"bytes"
+	"encoding/csv"
+	"iter"
 	"strconv"
 	"strings"
 
@@ -67,17 +70,18 @@ const (
 	nvidiaFieldCount
 )
 
-// parseNvidiaSMI reads one CSV line per GPU. Utilization, temperature, and
-// clock are averaged over the GPUs that report them. Power is summed. Values
-// such as "[N/A]" are skipped.
+// parseNvidiaSMI reads one CSV line per GPU. Fields that contain a comma are
+// double-quoted by nvidia-smi, so the lines are read with a CSV reader
+// instead of a plain split. Utilization, temperature, and clock are averaged
+// over the GPUs that report them. Power is summed. Values such as "[N/A]"
+// are skipped.
 func parseNvidiaSMI(out []byte) Reading {
 	reading := Reading{}
 	// Sums and counts of the fields that are averaged into the aggregate
 	// reading. Power is added directly.
 	var utilSum, tempSum, clockSum float64
 	var utilN, tempN, clockN int
-	for line := range strings.Lines(string(out)) {
-		fields := strings.Split(strings.TrimSpace(line), ",")
+	for fields := range csvLines(out) {
 		if len(fields) < nvidiaFieldCount {
 			continue
 		}
@@ -131,11 +135,11 @@ func parseNvidiaSMI(out []byte) Reading {
 }
 
 // parseComputeApps reads one "pid, gpu_uuid, used_memory" line per process
-// that holds a CUDA context on a GPU.
+// that holds a CUDA context on a GPU. Quoted fields are handled like in
+// parseNvidiaSMI.
 func parseComputeApps(out []byte) []ProcMem {
 	var procs []ProcMem
-	for line := range strings.Lines(string(out)) {
-		fields := strings.Split(strings.TrimSpace(line), ",")
+	for fields := range csvLines(out) {
 		if len(fields) < 3 {
 			continue
 		}
@@ -150,6 +154,27 @@ func parseComputeApps(out []byte) []ProcMem {
 		procs = append(procs, proc)
 	}
 	return procs
+}
+
+// csvLines splits tool output into CSV records, honoring double quotes so
+// that fields containing commas stay intact. nvidia-smi quotes such fields
+// since driver 396.
+func csvLines(out []byte) iter.Seq[[]string] {
+	reader := csv.NewReader(bytes.NewReader(out))
+	reader.FieldsPerRecord = -1
+	reader.TrimLeadingSpace = true
+	reader.LazyQuotes = true
+	return func(yield func([]string) bool) {
+		for {
+			fields, err := reader.Read()
+			if err != nil {
+				return
+			}
+			if !yield(fields) {
+				return
+			}
+		}
+	}
 }
 
 // nvidiaField parses one CSV field. Empty values and markers such as "[N/A]"

@@ -41,6 +41,18 @@ func TestParseNvidiaSMI(t *testing.T) {
 			},
 		},
 		{
+			"quoted name with comma",
+			"0, GPU-uuid-0, \"GPU One, 80GB\", 1000, 8000, 40, 20, 60, 200, 1800\n",
+			[4]float64{40, 60, 200, 1800},
+			[]sample.GPUStat{{Index: 0, UUID: "GPU-uuid-0", Name: "GPU One, 80GB", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800}},
+		},
+		{
+			"all fields quoted",
+			"\"0\", \"GPU-uuid-0\", \"GPU One\", \"1000\", \"8000\", \"40\", \"20\", \"60\", \"200\", \"1800\"\n",
+			[4]float64{40, 60, 200, 1800},
+			[]sample.GPUStat{{Index: 0, UUID: "GPU-uuid-0", Name: "GPU One", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800}},
+		},
+		{
 			"no trailing newline",
 			"0, GPU-uuid-0, GPU, 100, 1000, 10, 50, 100, 1000, 1000\n1, GPU-uuid-1, GPU, 200, 1000, 30, 50, 100, 1000, 1200",
 			[4]float64{20, 100, 2000, 1100},
@@ -74,10 +86,10 @@ func TestParseNvidiaSMI(t *testing.T) {
 }
 
 func TestParseComputeApps(t *testing.T) {
-	reading := parseComputeApps([]byte("100, GPU-uuid-0, 48123\n200, GPU-uuid-1, 3200\n300, GPU-uuid-0, [N/A]\nbad line\n400, GPU-uuid-2, 100"))
+	reading := parseComputeApps([]byte("100, GPU-uuid-0, 48123\n200, \"GPU-uuid-1, extra\", 3200\n300, GPU-uuid-0, [N/A]\nbad line\n400, GPU-uuid-2, 100"))
 	want := []ProcMem{
 		{PID: 100, UUID: "GPU-uuid-0", MB: 48123},
-		{PID: 200, UUID: "GPU-uuid-1", MB: 3200},
+		{PID: 200, UUID: "GPU-uuid-1, extra", MB: 3200},
 		{PID: 300, UUID: "GPU-uuid-0"},
 		{PID: 400, UUID: "GPU-uuid-2", MB: 100},
 	}
