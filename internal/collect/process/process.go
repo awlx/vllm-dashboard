@@ -2,13 +2,16 @@
 package process
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/awlx/vllm-dashboard/internal/collect/vllm"
@@ -27,33 +30,145 @@ func servesVLLMOnPort(args []string, port string) bool {
 // procRoot is a variable so that tests can replace it.
 var procRoot = "/proc"
 
-// findVLLMPid returns the PID of the parent server process on port.
-func findVLLMPid(port string) (string, error) {
-	if port == "" {
+// findVLLMPid returns the PID of the API server process of the model. When
+// several servers listen on the same port, for example containers that all
+// run the default port on this host, the server that serves the model
+// wins. If no server matches the model, the lowest PID wins.
+func findVLLMPid(model config.Model) (string, error) {
+	if model.Port == "" {
 		return "", os.ErrNotExist
 	}
-	for _, server := range discovery.Scan(procRoot) {
-		if server.Port == port {
-			return strconv.Itoa(server.PID), nil
+	var candidates []discovery.Server
+	for _, server := range discovery.ScanServers(procRoot) {
+		if server.Port == model.Port {
+			candidates = append(candidates, server)
 		}
 	}
-	return "", os.ErrNotExist
+	if len(candidates) == 0 {
+		return "", os.ErrNotExist
+	}
+	if len(candidates) > 1 {
+		sort.Slice(candidates, func(i, j int) bool { return candidates[i].PID < candidates[j].PID })
+		for _, server := range candidates {
+			for _, name := range []string{server.ServedName, server.Model} {
+				if name == model.Name || name == model.Key {
+					return strconv.Itoa(server.PID), nil
+				}
+			}
+		}
+	}
+	return strconv.Itoa(candidates[0].PID), nil
+}
+
+// lookupHostIP resolves host to its IP addresses. It is a variable so that
+// tests can replace it.
+var lookupHostIP = func(host string) ([]net.IP, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	ips := make([]net.IP, 0, len(addrs))
+	for _, addr := range addrs {
+		ips = append(ips, addr.IP)
+	}
+	return ips, nil
+}
+
+// localNetworks returns the CIDR of every address of a local interface. It
+// is a variable so that tests can replace it.
+var localNetworks = func() []*net.IPNet {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var nets []*net.IPNet
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			if ipNet, ok := addr.(*net.IPNet); ok {
+				nets = append(nets, ipNet)
+			}
+		}
+	}
+	return nets
+}
+
+// localHostTTL is how long the result of localHost is kept. The network of
+// a deployment does not change between polls.
+const localHostTTL = 5 * time.Minute
+
+type localHostEntry struct {
+	local   bool
+	expires time.Time
+}
+
+var (
+	localHostMu    sync.Mutex
+	localHostCache = map[string]localHostEntry{}
+)
+
+// localHost reports whether host points at this machine. localhost and
+// loopback addresses are local. A name, for example the Docker container
+// name of a sibling container on this host, is local when it resolves to
+// an address of a local network. An IP address is local when it is on a
+// local network. A host that cannot be resolved is treated as remote.
+func localHost(host string) bool {
+	if host == "" || host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+		return true
+	}
+	localHostMu.Lock()
+	if entry, ok := localHostCache[host]; ok && time.Now().Before(entry.expires) {
+		localHostMu.Unlock()
+		return entry.local
+	}
+	localHostMu.Unlock()
+	var resolved []net.IP
+	if ip != nil {
+		resolved = []net.IP{ip}
+	} else if ips, err := lookupHostIP(host); err == nil {
+		resolved = ips
+	}
+	local := false
+	nets := localNetworks()
+	for _, addr := range resolved {
+		if addr.IsLoopback() {
+			local = true
+			break
+		}
+		for _, network := range nets {
+			if network.Contains(addr) {
+				local = true
+				break
+			}
+		}
+		if local {
+			break
+		}
+	}
+	localHostMu.Lock()
+	localHostCache[host] = localHostEntry{local: local, expires: time.Now().Add(localHostTTL)}
+	localHostMu.Unlock()
+	return local
 }
 
 // remoteMetrics reports whether the metrics URL of the model points at
 // another host. Process data is local only, so a remote model on a
-// coinciding port must not get the identity of the local process.
+// coinciding port or name must not get the identity of a local process.
 func remoteMetrics(model config.Model) bool {
 	parsed, err := url.ParseRequestURI(model.MetricsURL)
 	if err != nil {
 		return false
 	}
-	host := parsed.Hostname()
-	if host == "localhost" {
-		return false
-	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
-	return !(ip != nil && (ip.IsLoopback() || ip.IsUnspecified()))
+	return !localHost(parsed.Hostname())
 }
 
 // StartedAt returns the start time of the vLLM process of model.
@@ -61,7 +176,7 @@ func StartedAt(model config.Model) time.Time {
 	if remoteMetrics(model) {
 		return time.Time{}
 	}
-	pid, err := findVLLMPid(model.Port)
+	pid, err := findVLLMPid(model)
 	if err != nil {
 		return time.Time{}
 	}
@@ -167,7 +282,7 @@ func Identity(model config.Model) (sample.ServerInfo, string) {
 
 	if remoteMetrics(model) {
 		// The model runs on another host; there is no local process to read.
-	} else if pid, err := findVLLMPid(model.Port); err == nil {
+	} else if pid, err := findVLLMPid(model); err == nil {
 		processPID = pid
 		if args, aerr := readCmdlineArgs(pid); aerr == nil {
 			info.Model = argValue(args, "--model")

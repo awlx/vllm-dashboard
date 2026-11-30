@@ -2,6 +2,7 @@ package process
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -69,6 +70,38 @@ func TestAttributeUnknownServer(t *testing.T) {
 	got := AttributeAt(root, nil, []int{100})
 	if got[100] != OtherModel {
 		t.Fatalf("server of an unknown model = %q, want %q", got[100], OtherModel)
+	}
+}
+
+// A model that is configured by the container name of a sibling container
+// on this host is local: the name resolves to an address of a local
+// network, and the container's server may claim its processes.
+func TestAttributeResolvesContainerName(t *testing.T) {
+	_, bridge, _ := net.ParseCIDR("172.18.0.0/16")
+	originalLookup, originalNets := lookupHostIP, localNetworks
+	defer func() { lookupHostIP, localNetworks = originalLookup, originalNets }()
+	localHostMu.Lock()
+	localHostCache = map[string]localHostEntry{}
+	localHostMu.Unlock()
+	localNetworks = func() []*net.IPNet { return []*net.IPNet{bridge} }
+	lookupHostIP = func(host string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("172.18.0.5")}, nil
+	}
+
+	root := t.TempDir()
+	writeProc(t, root, 1, []string{"/sbin/init"}, 0)
+	writeProc(t, root, 100, []string{"python3", "/usr/local/bin/vllm", "serve", "Qwen/Qwen3-4B-Instruct", "--max-model-len", "131072"}, 1)
+	// The engine worker holds the GPU memory; its parent is the server.
+	writeProc(t, root, 200, []string{"VLLM::EngineCore"}, 100)
+
+	models := []config.Model{
+		{Key: "qwen-main", Name: "Qwen/Qwen3-4B-Instruct", MetricsURL: "http://qwen-main:8000/metrics"},
+	}
+	got := AttributeAt(root, models, []int{100, 200})
+	for pid, want := range map[int]string{100: "qwen-main", 200: "qwen-main"} {
+		if got[pid] != want {
+			t.Errorf("pid %d = %q, want %q", pid, got[pid], want)
+		}
 	}
 }
 

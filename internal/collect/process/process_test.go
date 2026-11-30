@@ -1,6 +1,8 @@
 package process
 
 import (
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,9 +65,82 @@ func TestFindVLLMPidUsesProcRoot(t *testing.T) {
 	procRoot = root
 	defer func() { procRoot = original }()
 	for port, want := range map[string]string{"8001": "40", "8000": "30", "8002": ""} {
-		if got, _ := findVLLMPid(port); got != want {
-			t.Errorf("findVLLMPid(%s) = %q, want %q", port, got, want)
+		if got, _ := findVLLMPid(config.Model{Port: port}); got != want {
+			t.Errorf("findVLLMPid(port %s) = %q, want %q", port, got, want)
 		}
+	}
+}
+
+// Two containers that run the default port on this host must not exchange
+// their identity: the server that serves the model wins, and a model that
+// matches no server keeps the deterministic lowest-PID fallback.
+func TestFindVLLMPidDistinguishesServersOnOnePort(t *testing.T) {
+	root := t.TempDir()
+	writeProc(t, root, 1, []string{"/sbin/init"}, 0)
+	writeProc(t, root, 100, []string{"python3", "/usr/local/bin/vllm", "serve", "org/a", "--max-model-len", "8192"}, 1)
+	writeProc(t, root, 200, []string{"python3", "/usr/local/bin/vllm", "serve", "--model", "org/b", "--max-model-len", "131072"}, 1)
+	original := procRoot
+	procRoot = root
+	defer func() { procRoot = original }()
+	for model, want := range map[config.Model]string{
+		{Key: "a", Name: "org/a", Port: "8000"}: "100",
+		{Key: "b", Name: "org/b", Port: "8000"}: "200",
+		{Key: "c", Name: "org/c", Port: "8000"}: "100",
+		{Key: "b", Name: "org/b", Port: "8001"}: "",
+	} {
+		if got, _ := findVLLMPid(model); got != want {
+			t.Errorf("findVLLMPid(%s, port %s) = %q, want %q", model.Name, model.Port, got, want)
+		}
+	}
+}
+
+// The name of a sibling container on this host resolves to an address of a
+// local network and is local. A name or IP on another network, and a name
+// that does not resolve, are remote.
+func TestRemoteMetricsLocalHost(t *testing.T) {
+	_, bridge, _ := net.ParseCIDR("172.18.0.0/16")
+	_, lan, _ := net.ParseCIDR("192.168.1.0/24")
+	originalLookup, originalNets := lookupHostIP, localNetworks
+	defer func() { lookupHostIP, localNetworks = originalLookup, originalNets }()
+	localHostMu.Lock()
+	localHostCache = map[string]localHostEntry{}
+	localHostMu.Unlock()
+	localNetworks = func() []*net.IPNet { return []*net.IPNet{bridge, lan} }
+	lookups := map[string]int{}
+	lookupHostIP = func(host string) ([]net.IP, error) {
+		lookups[host]++
+		switch host {
+		case "qwen-main":
+			return []net.IP{net.ParseIP("172.18.0.5")}, nil
+		case "other-node":
+			return []net.IP{net.ParseIP("192.168.2.10")}, nil
+		case "gone":
+			return nil, errors.New("no such host")
+		}
+		return nil, errors.New("unexpected host " + host)
+	}
+	for _, testcase := range []struct {
+		url  string
+		want bool
+	}{
+		{"http://localhost:8000/metrics", false},
+		{"http://127.0.0.1:8000/metrics", false},
+		{"http://172.18.0.5:8000/metrics", false},
+		{"http://qwen-main:8000/metrics", false},
+		{"http://192.168.2.10:8000/metrics", true},
+		{"http://other-node:8000/metrics", true},
+		{"http://gone:8000/metrics", true},
+	} {
+		if got := remoteMetrics(config.Model{MetricsURL: testcase.url}); got != testcase.want {
+			t.Errorf("remoteMetrics(%q) = %v, want %v", testcase.url, got, testcase.want)
+		}
+	}
+	// The second call of the same host comes from the cache.
+	if got := remoteMetrics(config.Model{MetricsURL: "http://qwen-main:8000/metrics"}); got {
+		t.Errorf("remoteMetrics(cached qwen-main) = %v, want false", got)
+	}
+	if lookups["qwen-main"] != 1 {
+		t.Errorf("qwen-main resolved %d times, want 1 (cached)", lookups["qwen-main"])
 	}
 }
 

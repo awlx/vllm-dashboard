@@ -134,16 +134,45 @@ func ParseCgroup(data []byte) (unit string, user bool) {
 	return "", false
 }
 
+// ScanServers returns the server of every process that starts a vLLM or
+// TensorFold API server. Unlike Scan, a port can appear more than once,
+// for example when several containers run the default port on one host.
+func ScanServers(procRoot string) []Server {
+	servers, _ := scanProc(procRoot)
+	return servers
+}
+
 // Scan reads all processes under procRoot and returns one server per port.
 // For a port with more than one process, for example a server and its
 // forked workers, Scan keeps the process whose parent is not in the group.
 // If that does not select one process, the lowest PID wins.
 func Scan(procRoot string) []Server {
+	servers, parents := scanProc(procRoot)
+	byPort := map[string][]Server{}
+	for _, server := range servers {
+		byPort[server.Port] = append(byPort[server.Port], server)
+	}
+	result := make([]Server, 0, len(byPort))
+	for _, group := range byPort {
+		result = append(result, rootServer(group, parents))
+	}
+	sort.Slice(result, func(i, j int) bool {
+		a, _ := strconv.Atoi(result[i].Port)
+		b, _ := strconv.Atoi(result[j].Port)
+		return a < b
+	})
+	return result
+}
+
+// scanProc reads the command line, status, and cgroup of the processes
+// under procRoot and returns the servers it finds with the parent PID of
+// each of them.
+func scanProc(procRoot string) ([]Server, map[int]int) {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	byPort := map[string][]Server{}
+	var servers []Server
 	parents := map[int]int{}
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
@@ -166,18 +195,9 @@ func Scan(procRoot string) []Server {
 		if cgroup, err := os.ReadFile(filepath.Join(dir, "cgroup")); err == nil {
 			server.Unit, server.UserUnit = ParseCgroup(cgroup)
 		}
-		byPort[server.Port] = append(byPort[server.Port], server)
+		servers = append(servers, server)
 	}
-	servers := make([]Server, 0, len(byPort))
-	for _, group := range byPort {
-		servers = append(servers, rootServer(group, parents))
-	}
-	sort.Slice(servers, func(i, j int) bool {
-		a, _ := strconv.Atoi(servers[i].Port)
-		b, _ := strconv.Atoi(servers[j].Port)
-		return a < b
-	})
-	return servers
+	return servers, parents
 }
 
 func rootServer(group []Server, parents map[int]int) Server {
