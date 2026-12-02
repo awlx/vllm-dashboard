@@ -102,6 +102,25 @@ func TestScanKeepsLowestPIDPerPort(t *testing.T) {
 	}
 }
 
+// ScanServers keeps every server process, so two containers that run the
+// default port on one host both appear. Scan still returns one per port.
+func TestScanServersKeepsAllServersOnOnePort(t *testing.T) {
+	root := t.TempDir()
+	writeProc(t, root, 100, []string{"vllm", "serve", "org/a"}, "")
+	writeProc(t, root, 200, []string{"vllm", "serve", "org/b"}, "")
+	got := ScanServers(root)
+	want := []Server{
+		{PID: 100, Host: "127.0.0.1", Port: "8000", Model: "org/a"},
+		{PID: 200, Host: "127.0.0.1", Port: "8000", Model: "org/b"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ScanServers = %+v, want %+v", got, want)
+	}
+	if servers := Scan(root); len(servers) != 1 {
+		t.Fatalf("Scan = %+v, want one server", servers)
+	}
+}
+
 func TestModelConfig(t *testing.T) {
 	for _, testcase := range []struct {
 		server Server

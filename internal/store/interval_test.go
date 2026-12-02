@@ -95,3 +95,27 @@ func TestLongHistoryRestartsScheduleAfterGap(t *testing.T) {
 		t.Fatalf("schedule not restarted after gap: %v, %d", state.LastLongSample, len(state.LongHistory))
 	}
 }
+
+// Long points must not carry the per-GPU slices of their latest poll: the UI
+// renders GPUs only from the latest sample, and the frozen slices would
+// bloat every stored point.
+func TestLongHistoryDropsGPUSlices(t *testing.T) {
+	state := &ModelState{}
+	start := time.Unix(1_700_000_000, 0)
+	s := sample.Sample{
+		Time:       start.UnixMilli(),
+		GPUs:       []sample.GPUStat{{Index: 0, VRAMUsedMB: 1000, VRAMTotalMB: 8000}},
+		GPUModels:  []sample.GPUModelMem{{GPU: 0, Model: "m", MB: 1000}},
+		GPUUtilPct: 50,
+	}
+	AppendLongSample(state, s, start)
+	AppendLongSample(state, s, start.Add(LongInterval))
+	for index, point := range state.LongHistory {
+		if point.GPUs != nil || point.GPUModels != nil {
+			t.Fatalf("long point %d carries GPU slices: %+v", index, point)
+		}
+		if point.GPUUtilPct != 50 {
+			t.Fatalf("long point %d lost GPU aggregate: %+v", index, point)
+		}
+	}
+}

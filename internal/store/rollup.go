@@ -15,7 +15,7 @@ func AppendLongSample(state *ModelState, s sample.Sample, now time.Time) {
 	if !state.LastLongSample.IsZero() && now.Sub(state.LastLongSample) < LongInterval {
 		return
 	}
-	state.LongHistory = append(state.LongHistory, state.Rollup.result(s))
+	state.LongHistory = append(state.LongHistory, longSample(state.Rollup.result(s)))
 	if len(state.LongHistory) > LongSize {
 		state.LongHistory = state.LongHistory[len(state.LongHistory)-LongSize:]
 	}
@@ -25,6 +25,15 @@ func AppendLongSample(state *ModelState, s sample.Sample, now time.Time) {
 	} else {
 		state.LastLongSample = state.LastLongSample.Add(LongInterval)
 	}
+}
+
+// longSample clears the per-GPU slices of a 24h point. The UI renders GPUs
+// only from the latest sample, and the slices would freeze one stale reading
+// into every stored point and bloat /api/metrics/long responses.
+func longSample(point sample.Sample) sample.Sample {
+	point.GPUs = nil
+	point.GPUModels = nil
+	return point
 }
 
 // Rollup averages samples. Gauges and rates use all samples. Latency
