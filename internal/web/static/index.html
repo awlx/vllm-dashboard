@@ -817,10 +817,16 @@ class LineChart {
       ctx.strokeStyle = s.color;
       ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
+      // Gaps in the data (a GPU that misses a sample) break the line
+      // instead of dropping it to zero.
+      let open = false;
       s.data.forEach((v, i) => {
+        if (!Number.isFinite(v)) { open = false; return; }
         const x = plotLeft + (i / (s.data.length - 1)) * plotWidth;
         const y = yOf(s, v);
-        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        if (open) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+        open = true;
       });
       ctx.stroke();
 
@@ -1003,18 +1009,57 @@ function logError(e) {
   if (e.name !== 'AbortError') console.error(e);
 }
 
+// Stable colors for the per-GPU chart lines, cycled when there are more
+// GPUs than colors.
+const gpuPalette = ['#22d3ee', '#34d399', '#fb923c', '#f472b6', '#a78bfa', '#fbbf24', '#60a5fa', '#4ade80'];
+
+// One series per GPU of the host. Every sample carries a gpus array with
+// the per-GPU numbers; field picks the number to plot, e.g. "util_pct".
+// opts.prefix labels the host, opts.suffix names the metric, opts.axis
+// places the line on the right axis. Returns an empty list when the
+// samples carry no per-GPU data.
+function perGpuSeries(samples, field, opts = {}) {
+  const prefix = opts.prefix || 'GPU';
+  const suffix = opts.suffix || '';
+  const indexes = [...new Set(samples.flatMap(sample => (sample.gpus || []).map(gpu => gpu.index)))].sort((a, b) => a - b);
+  return indexes.map((index, i) => ({
+    id: `gpu:${field}:${prefix}:${index}`,
+    data: samples.map(sample => {
+      const gpu = (sample.gpus || []).find(entry => entry.index === index);
+      return gpu ? gpu[field] : null;
+    }),
+    color: gpuPalette[i % gpuPalette.length],
+    label: `${prefix} ${index}${suffix}`,
+    axis: opts.axis,
+  }));
+}
+
 function renderSet(set, data) {
   if (!data || !data.length) return;
   const times = data.map(d => d.t);
 
+  // One line per GPU instead of the fleet average, so a single card at
+  // 100 % does not show up as 50 % on a two-GPU host. Falls back to the
+  // average when the samples carry no per-GPU data.
+  const gpuUtil = perGpuSeries(data, 'util_pct', { prefix: 'GPU' });
   set.gpu.update(
-    [{ data: data.map(d => d.gpu_util_pct), color: '#22d3ee', fill: true, label: 'GPU util' }],
+    gpuUtil.length
+      ? gpuUtil
+      : [{ data: data.map(d => d.gpu_util_pct), color: '#22d3ee', fill: true, label: 'GPU util' }],
     times, { fixedMax: 100, unit: '%' });
 
-  set.gpuThermal.update([
-    { data: data.map(d => d.gpu_temp_c), color: '#fb923c', label: 'temperature' },
-    { data: data.map(d => d.gpu_power_w), color: '#fbbf24', label: 'power', axis: 'right' },
-  ], times, { minMax: 80, unit: '°C', rightMinMax: 100, rightUnit: ' W' });
+  const gpuThermal = [
+    ...perGpuSeries(data, 'temp_c', { prefix: 'GPU', suffix: ' · temperature' }),
+    ...perGpuSeries(data, 'power_w', { prefix: 'GPU', suffix: ' · power', axis: 'right' }),
+  ];
+  set.gpuThermal.update(
+    gpuThermal.length
+      ? gpuThermal
+      : [
+          { data: data.map(d => d.gpu_temp_c), color: '#fb923c', label: 'temperature' },
+          { data: data.map(d => d.gpu_power_w), color: '#fbbf24', label: 'power', axis: 'right' },
+        ],
+    times, { minMax: 80, unit: '°C', rightMinMax: 100, rightUnit: ' W' });
 
   set.kv.update(
     [{ data: data.map(d => d.kv_cache_pct), color: '#a78bfa', fill: true, label: 'KV cache' }],
@@ -1044,8 +1089,11 @@ function renderSet(set, data) {
     { data: data.map(d => d.mem_used_pct), color: '#c084fc', label: 'mem' }
   ], times, { fixedMax: 100, unit: '%' });
 
+  const gpuClocks = perGpuSeries(data, 'clock_mhz', { prefix: 'GPU' });
   set.clocks.update([
-    { data: data.map(d => d.gpu_clock_mhz), color: '#22d3ee', label: 'GPU clock' },
+    ...(gpuClocks.length
+      ? gpuClocks
+      : [{ data: data.map(d => d.gpu_clock_mhz), color: '#22d3ee', label: 'GPU clock' }]),
     { data: data.map(d => d.cpu_clock_mhz), color: '#fbbf24', label: 'CPU avg clock' },
   ], times, { minMax: 1000, unit: ' MHz' });
 
@@ -1095,14 +1143,27 @@ function renderAllSet(set, sharedData, histories) {
     axis,
   }));
 
+  // One line per GPU of each node, prefixed with the node name. Falls back
+  // to the per-node average when no sample carries per-GPU data.
+  const gpuUtil = nodes.flatMap(node => perGpuSeries(node.samples, 'util_pct', { prefix: `${node.name} · GPU` }));
   set.gpu.update(
-    nodeSeries('gpu_util_pct', 'primary', 'GPU util'),
+    gpuUtil.length
+      ? gpuUtil
+      : nodeSeries('gpu_util_pct', 'primary', 'GPU util'),
     times, { fixedMax: 100, unit: '%' });
 
-  set.gpuThermal.update([
-    ...nodeSeries('gpu_temp_c', 'primary', 'temperature'),
-    ...nodeSeries('gpu_power_w', 'secondary', 'power', 'right'),
-  ], times, { minMax: 80, unit: '°C', rightMinMax: 100, rightUnit: ' W' });
+  const gpuThermal = nodes.flatMap(node => [
+    ...perGpuSeries(node.samples, 'temp_c', { prefix: `${node.name} · GPU`, suffix: ' · temperature' }),
+    ...perGpuSeries(node.samples, 'power_w', { prefix: `${node.name} · GPU`, suffix: ' · power', axis: 'right' }),
+  ]);
+  set.gpuThermal.update(
+    gpuThermal.length
+      ? gpuThermal
+      : [
+          ...nodeSeries('gpu_temp_c', 'primary', 'temperature'),
+          ...nodeSeries('gpu_power_w', 'secondary', 'power', 'right'),
+        ],
+    times, { minMax: 80, unit: '°C', rightMinMax: 100, rightUnit: ' W' });
 
   set.kv.update(
     series('kv_cache_pct', 'primary', 'KV cache'),
@@ -1132,8 +1193,11 @@ function renderAllSet(set, sharedData, histories) {
     ...nodeSeries('mem_used_pct', 'secondary', 'memory'),
   ], times, { fixedMax: 100, unit: '%' });
 
+  const gpuClocks = nodes.flatMap(node => perGpuSeries(node.samples, 'clock_mhz', { prefix: `${node.name} · GPU` }));
   set.clocks.update([
-    ...nodeSeries('gpu_clock_mhz', 'primary', 'GPU clock'),
+    ...(gpuClocks.length
+      ? gpuClocks
+      : nodeSeries('gpu_clock_mhz', 'primary', 'GPU clock')),
     ...nodeSeries('cpu_clock_mhz', 'secondary', 'CPU avg clock'),
   ], times, { minMax: 1000, unit: ' MHz' });
 
