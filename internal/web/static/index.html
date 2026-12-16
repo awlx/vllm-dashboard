@@ -330,6 +330,7 @@
   }
   .gpu-table .gpu-detail td { background: rgba(255, 255, 255, 0.02); padding: 8px 12px 10px 31px; }
   .gpu-detail-grid { display: flex; flex-wrap: wrap; gap: 6px 26px; }
+  .gpu-detail-procs { margin-top: 8px; }
   .gpu-detail-item { font-size: 12px; font-variant-numeric: tabular-nums; }
   .gpu-detail-item .k { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; margin-right: 7px; }
   .gpu-detail-item .warn { color: var(--warn); }
@@ -1316,9 +1317,27 @@ function gpuVendorLabel(vendor) {
   return vendor || '';
 }
 
-// The expandable detail row of one GPU: type, fan, PCIe link, and memory clock.
-// Values the GPU tool does not report show as n/a.
-function gpuDetailHTML(g) {
+// The processes of one GPU: VRAM and, on NVIDIA hosts, the engine
+// utilization pmon reports. A GPU tool without process data shows nothing.
+function gpuProcHTML(procs) {
+  if (!procs || !procs.length) return '';
+  const items = procs.map(p => {
+    let util = '';
+    if (p.sm_pct != null) {
+      util = ` · SM ${p.sm_pct.toFixed(0)} %`;
+      if (p.enc_pct != null) util += ` · enc ${p.enc_pct.toFixed(0)} %`;
+      if (p.dec_pct != null) util += ` · dec ${p.dec_pct.toFixed(0)} %`;
+    }
+    return `<span class="gpu-detail-item"><span class="k">#${p.pid}</span>${esc(p.name || 'unknown')} · ${(p.mb / 1024).toFixed(1)} GB${util}</span>`;
+  }).join('');
+  return `<div class="gpu-detail-grid gpu-detail-procs">
+    <span class="gpu-detail-item"><span class="k">Processes</span></span>${items}
+  </div>`;
+}
+
+// The expandable detail row of one GPU: type, fan, PCIe link, memory clock,
+// and the processes on it. Values the GPU tool does not report show as n/a.
+function gpuDetailHTML(g, procs) {
   const fan = g.fan_pct > 0 ? `${g.fan_pct.toFixed(0)} %` : 'n/a';
   let pcie = 'n/a';
   if (g.pcie_gen_max > 0 || g.pcie_lane_max > 0) {
@@ -1334,14 +1353,14 @@ function gpuDetailHTML(g) {
     <span class="gpu-detail-item"><span class="k">Fan</span>${fan}</span>
     <span class="gpu-detail-item"><span class="k">PCIe</span>${pcie}</span>
     <span class="gpu-detail-item"><span class="k">Memory clock</span>${memClock}</span>
-  </div>`;
+  </div>${gpuProcHTML((procs || []).filter(p => p.gpu === g.index))}`;
 }
 
 // Builds the per-GPU hardware table: VRAM split by model, memory busy,
 // utilization, temperature, power against the power limit, and clock. The
 // scope keys the detail-row expansion state and separates the tables of the
 // model view from the fleet view.
-function gpuTableHTML(gpus, models, scope) {
+function gpuTableHTML(gpus, models, procs, scope) {
   if (!gpus || !gpus.length) {
     return '<div class="gpu-empty">No GPU data</div>';
   }
@@ -1366,7 +1385,7 @@ function gpuTableHTML(gpus, models, scope) {
       <td>${power}</td>
       <td>${g.clock_mhz.toFixed(0)} MHz</td>
     </tr>
-    <tr class="gpu-detail"${expanded ? '' : ' hidden'}><td colspan="7">${gpuDetailHTML(g)}</td></tr>`;
+    <tr class="gpu-detail"${expanded ? '' : ' hidden'}><td colspan="7">${gpuDetailHTML(g, procs)}</td></tr>`;
   }).join('');
   return `<table class="gpu-table">
     <thead><tr><th>GPU</th><th>VRAM</th><th>Mem busy</th><th>Util</th><th>Temp</th><th>Power</th><th>Clock</th></tr></thead>
@@ -1420,13 +1439,13 @@ function renderGPUs(last) {
   const models = last.gpu_models || [];
   const visible = visibleGPUs(last, selectedModel);
   const visibleModels = models.filter(m => visible.some(g => g.index === m.gpu));
-  setHTML(document.getElementById('gpu_panel'), gpuTableHTML(visible, visibleModels, selectedModel) + gpuLegendHTML([{gpus: visible, models: visibleModels}]));
+  setHTML(document.getElementById('gpu_panel'), gpuTableHTML(visible, visibleModels, last.gpu_procs || [], selectedModel) + gpuLegendHTML([{gpus: visible, models: visibleModels}]));
 }
 
 function renderGPUsFleet(nodes) {
   const entries = nodes.map(node => {
     const latest = node.latest || {};
-    return {gpus: latest.gpus || [], models: latest.gpu_models || []};
+    return {gpus: latest.gpus || [], models: latest.gpu_models || [], procs: latest.gpu_procs || []};
   });
   const blocks = nodes.map((node, i) => {
     const throttled = entries[i].gpus.filter(g => g.throttle && g.throttle.length);
@@ -1436,7 +1455,7 @@ function renderGPUsFleet(nodes) {
     return `
     <div class="gpu-node">
       <div class="gpu-node-title">${esc(node.node_name)}${chip}</div>
-      ${gpuTableHTML(entries[i].gpus, entries[i].models, node.node_name)}
+      ${gpuTableHTML(entries[i].gpus, entries[i].models, entries[i].procs, node.node_name)}
     </div>`;
   }).join('');
   setHTML(document.getElementById('gpu_panel'), blocks + gpuLegendHTML(entries));

@@ -14,8 +14,9 @@ the host. One Go binary monitors one node or a fleet of nodes.
   segments), memory busy, utilization, temperature, power against its limit,
   and clock, from `nvidia-smi` or `amd-smi`. A GPU that throttles carries a
   badge; clicking a row expands the GPU type, the fan speed, the PCIe link,
-  and the memory clock. In the single-model view the table shows only the
-  GPUs that model uses.
+  the memory clock, and the processes on the GPU with their VRAM and, when
+  opted in via `VLLM_DASHBOARD_GPU_PROC_UTIL`, their engine utilization. In
+  the single-model view the table shows only the GPUs that model uses.
 - Host data from `/proc` and sysfs.
 - Automatic discovery of local vLLM and TensorFold servers.
 - Fleet view of many nodes and models.
@@ -112,6 +113,10 @@ variables override the file.
 Add a model to `node.models` only if discovery cannot find it. A model needs
 `port` or `metrics_url`. See [config.node.example.json](config.node.example.json)
 and [config.example.json](config.example.json).
+
+Set `VLLM_DASHBOARD_GPU_PROC_UTIL=1` to also query the per-process GPU
+utilization (`nvidia-smi pmon`: SM, encoder, decoder percent). The query is
+off by default because it spawns a full driver client on every GPU poll.
 
 ### Remote servers without a configuration file
 

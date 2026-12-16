@@ -155,6 +155,50 @@ func TestParseComputeApps(t *testing.T) {
 	}
 }
 
+func TestGPUProcUtilEnabled(t *testing.T) {
+	old := getenv
+	defer func() { getenv = old }()
+	getenv = func(string) string { return "" }
+	if gpuProcUtilEnabled() {
+		t.Fatal("default should be off")
+	}
+	for _, value := range []string{"1", "true", "ON", "Yes"} {
+		getenv = func(string) string { return value }
+		if !gpuProcUtilEnabled() {
+			t.Errorf("%q should enable the pmon query", value)
+		}
+	}
+	getenv = func(string) string { return "0" }
+	if gpuProcUtilEnabled() {
+		t.Error(`"0" should not enable the pmon query`)
+	}
+}
+
+func TestParsePmon(t *testing.T) {
+	out := []byte("# gpu   pid   type    sm    mem    enc    dec\n" +
+		"# Idx     #  Cgmt     %      %      %      %\n" +
+		"    0   27182     C    93     41     -      -\n" +
+		"    0   27551     C     -      -     -      -\n" +
+		"garbage line\n" +
+		"    1   27182     C    12      3     50     25\n")
+	utils := parsePmon(out)
+	if len(utils) != 3 {
+		t.Fatalf("got %d utils, want 3: %+v", len(utils), utils)
+	}
+	if utils[0].GPU != 0 || utils[0].PID != 27182 || *utils[0].SM != 93 || utils[0].Enc != nil || utils[0].Dec != nil {
+		t.Errorf("proc 27182 on gpu 0 = %+v", utils[0])
+	}
+	if utils[1].PID != 27551 || utils[1].SM != nil || utils[1].Enc != nil || utils[1].Dec != nil {
+		t.Errorf("idle proc = %+v, want all engines nil", utils[1])
+	}
+	if utils[2].GPU != 1 || *utils[2].SM != 12 || *utils[2].Enc != 50 || *utils[2].Dec != 25 {
+		t.Errorf("proc 27182 on gpu 1 = %+v", utils[2])
+	}
+	if parsePmon([]byte("")) != nil {
+		t.Fatal("empty output should have no utils")
+	}
+}
+
 func TestLatestReturnsZeroWhenStale(t *testing.T) {
 	s := NewSamplerFunc(time.Second, func() Reading {
 		return Reading{Util: 50, Temp: 60, Power: 300, Clock: 1900, GPUs: []sample.GPUStat{{Vendor: "nvidia", Index: 0}}}

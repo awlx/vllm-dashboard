@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"iter"
 	"log"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,12 +26,18 @@ type Reading struct {
 	Clock float64
 }
 
-// ProcMem is the VRAM that one process uses on one GPU, identified by the
-// GPU's UUID.
+// ProcMem is the state of one process that holds a CUDA context on one GPU,
+// identified by the GPU's UUID: the VRAM it holds, its command name from
+// /proc, and the engine utilization pmon reports. The utilization is nil
+// when pmon did not report the process or the engine.
 type ProcMem struct {
 	PID  int
 	UUID string
+	Name string
 	MB   float64
+	SM   *float64
+	Enc  *float64
+	Dec  *float64
 }
 
 // Scrape returns the state of all GPUs, reading nvidia-smi, or amd-smi if
@@ -65,8 +72,167 @@ func scrapeNvidia() Reading {
 		"--query-compute-apps=pid,gpu_uuid,used_memory",
 		"--format=csv,noheader,nounits"); err == nil {
 		reading.Procs = parseComputeApps(apps)
+		attachProcDetails(&reading)
 	}
 	return reading
+}
+
+// attachProcDetails enriches the processes of a reading with the command
+// name from /proc and, when opted in, the engine utilization of pmon.
+// Neither is essential: a process without them keeps its memory. pmon runs
+// on the same trigger as the other GPU queries, so the utilization is as
+// fresh as the rest.
+func attachProcDetails(reading *Reading) {
+	for i := range reading.Procs {
+		reading.Procs[i].Name = procCmdName(reading.Procs[i].PID)
+	}
+	if !gpuProcUtilEnabled() {
+		return
+	}
+	// pmon reports GPU indices, the process list GPU UUIDs.
+	uuidOf := make(map[int]string, len(reading.GPUs))
+	for _, gpu := range reading.GPUs {
+		uuidOf[gpu.Index] = gpu.UUID
+	}
+	byProc := map[[2]string]ProcUtil{}
+	for _, util := range pmonUtils() {
+		byProc[[2]string{uuidOf[util.GPU], strconv.Itoa(util.PID)}] = util
+	}
+	for i := range reading.Procs {
+		key := [2]string{reading.Procs[i].UUID, strconv.Itoa(reading.Procs[i].PID)}
+		if util, ok := byProc[key]; ok {
+			reading.Procs[i].SM, reading.Procs[i].Enc, reading.Procs[i].Dec = util.SM, util.Enc, util.Dec
+		}
+	}
+}
+
+// gpuProcUtilEnv opts into the per-process engine utilization. pmon spawns
+// a full driver client on every GPU poll, so the query stays off unless
+// VLLM_DASHBOARD_GPU_PROC_UTIL asks for it.
+const gpuProcUtilEnv = "VLLM_DASHBOARD_GPU_PROC_UTIL"
+
+// getenv is a variable so that tests can replace it.
+var getenv = os.Getenv
+
+func gpuProcUtilEnabled() bool {
+	switch strings.ToLower(getenv(gpuProcUtilEnv)) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
+
+// pmonUtils returns the process utilization of `nvidia-smi pmon -s u`.
+func pmonUtils() []ProcUtil {
+	out, err := commandOutput("nvidia-smi", "pmon", "-s", "u", "-c", "1")
+	if err != nil {
+		return nil
+	}
+	return parsePmon(out)
+}
+
+// ProcUtil is the engine utilization pmon reports for one process on one
+// GPU: SM execution, encoder, and decoder percent. A nil engine means the
+// process did not use it, or the driver has no such engine.
+type ProcUtil struct {
+	GPU int
+	PID int
+	SM  *float64
+	Enc *float64
+	Dec *float64
+}
+
+// parsePmon reads the process table of "nvidia-smi pmon -s u". The comment
+// headers name the columns, so the parser finds them by name instead of by
+// position. Engines the driver does not have report "-".
+func parsePmon(out []byte) []ProcUtil {
+	var utils []ProcUtil
+	colGPU, colPID, colSM, colEnc, colDec := -1, -1, -1, -1, -1
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			for i, token := range strings.Fields(strings.TrimPrefix(line, "#")) {
+				switch strings.ToLower(token) {
+				case "gpu":
+					colGPU = i
+				case "pid":
+					colPID = i
+				case "sm":
+					colSM = i
+				case "enc":
+					colEnc = i
+				case "dec":
+					colDec = i
+				}
+			}
+			continue
+		}
+		if colPID < 0 {
+			continue
+		}
+		fields := strings.Fields(line)
+		gpu, okGPU := pmonInt(fields, colGPU)
+		pid, okPID := pmonInt(fields, colPID)
+		if !okGPU || !okPID || pid <= 0 {
+			continue
+		}
+		utils = append(utils, ProcUtil{
+			GPU: gpu, PID: pid,
+			SM: pmonField(fields, colSM), Enc: pmonField(fields, colEnc), Dec: pmonField(fields, colDec),
+		})
+	}
+	return utils
+}
+
+func pmonInt(fields []string, col int) (int, bool) {
+	if col < 0 || col >= len(fields) {
+		return 0, false
+	}
+	v, err := strconv.Atoi(fields[col])
+	return v, err == nil
+}
+
+func pmonField(fields []string, col int) *float64 {
+	if col < 0 || col >= len(fields) {
+		return nil
+	}
+	if v := fields[col]; v != "-" && v != "N/A" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return &f
+		}
+	}
+	return nil
+}
+
+// procCmdName is the display name of a process: the base name of the first
+// command line argument. A "python3 -m <module>" process reports the module
+// instead of the interpreter, which tells vLLM servers apart from other
+// python workloads.
+func procCmdName(pid int) string {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err != nil {
+		return ""
+	}
+	var args []string
+	for _, arg := range strings.Split(string(data), "\x00") {
+		if arg = strings.TrimSpace(arg); arg != "" {
+			args = append(args, arg)
+		}
+	}
+	if len(args) == 0 {
+		return ""
+	}
+	name := args[0]
+	if slash := strings.LastIndexByte(name, '/'); slash >= 0 {
+		name = name[slash+1:]
+	}
+	if len(args) >= 3 && args[1] == "-m" && strings.HasPrefix(name, "python") {
+		return args[2]
+	}
+	return name
 }
 
 const (

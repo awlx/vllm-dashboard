@@ -110,6 +110,7 @@ func (p *Poller) Poll() {
 		GPUUtilPct: gpuReading.Util, GPUTempC: gpuReading.Temp, GPUPowerW: gpuReading.Power, GPUClockMHz: gpuReading.Clock,
 		GPUs:        gpuReading.GPUs,
 		GPUModels:   attributeGPUModels(gpuReading, attributeGPUProcModels(gpuReading, p.store.Models())),
+		GPUProcs:    attributeGPUProcs(gpuReading),
 		CPUClockMHz: cpuClock,
 		MemUsedGB:   memUsedGB, MemTotalGB: memTotalGB, MemUsedPct: memUsedPct,
 	}
@@ -152,6 +153,37 @@ func attributeGPUProcModels(reading gpu.Reading, models []config.Model) map[int]
 		pids[i] = proc.PID
 	}
 	return process.Attribute(models, pids)
+}
+
+// attributeGPUProcs turns the per-process state of a reading into the
+// process list of the sample: processes on a GPU that is not in the reading
+// are dropped, the rest is sorted by GPU and then by VRAM.
+func attributeGPUProcs(reading gpu.Reading) []sample.GPUProc {
+	if len(reading.Procs) == 0 {
+		return nil
+	}
+	byUUID := map[string]int{}
+	for _, gpu := range reading.GPUs {
+		byUUID[gpu.UUID] = gpu.Index
+	}
+	result := make([]sample.GPUProc, 0, len(reading.Procs))
+	for _, proc := range reading.Procs {
+		index, ok := byUUID[proc.UUID]
+		if !ok {
+			continue
+		}
+		result = append(result, sample.GPUProc{
+			GPU: index, PID: proc.PID, Name: proc.Name, MB: proc.MB,
+			SM: proc.SM, Enc: proc.Enc, Dec: proc.Dec,
+		})
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].GPU != result[j].GPU {
+			return result[i].GPU < result[j].GPU
+		}
+		return result[i].MB > result[j].MB
+	})
+	return result
 }
 
 // attributeGPUModels joins the per-process GPU memory of a reading to a GPU

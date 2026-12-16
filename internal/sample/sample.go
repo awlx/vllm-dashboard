@@ -14,6 +14,7 @@ type Sample struct {
 	GPUClockMHz       float64       `json:"gpu_clock_mhz"`
 	GPUs              []GPUStat     `json:"gpus,omitempty"`
 	GPUModels         []GPUModelMem `json:"gpu_models,omitempty"`
+	GPUProcs          []GPUProc     `json:"gpu_procs,omitempty"`
 	TTFTMs            float64       `json:"ttft_ms"`
 	InterTokenMs      float64       `json:"inter_token_ms"`
 	E2ELatencyMs      float64       `json:"e2e_latency_ms"`
@@ -73,6 +74,20 @@ type GPUModelMem struct {
 	GPU   int     `json:"gpu"`
 	Model string  `json:"model"`
 	MB    float64 `json:"mb"`
+}
+
+// GPUProc is one process on one GPU: the VRAM it holds, its command name,
+// and the engine utilization (SM, encoder, decoder percent). The utilization
+// is null when the GPU tool does not report it, which is the case on AMD
+// hosts; 0 means the process reported but did not use the engine.
+type GPUProc struct {
+	GPU  int      `json:"gpu"`
+	PID  int      `json:"pid"`
+	Name string   `json:"name,omitempty"`
+	MB   float64  `json:"mb"`
+	SM   *float64 `json:"sm_pct,omitempty"`
+	Enc  *float64 `json:"enc_pct,omitempty"`
+	Dec  *float64 `json:"dec_pct,omitempty"`
 }
 
 type TokenWindow struct {
