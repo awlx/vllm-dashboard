@@ -3,6 +3,8 @@ package gpu
 import (
 	"context"
 	"math"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +55,20 @@ func TestParseNvidiaSMI(t *testing.T) {
 			[]sample.GPUStat{{Index: 0, UUID: "GPU-uuid-0", Name: "GPU One", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800}},
 		},
 		{
+			"diagnostics and throttle",
+			"0, GPU-uuid-0, GPU, 1000, 8000, 40, 20, 60, 200, 1800, 350, 1593, 42, 5, 5, 16, 16, Active, Not Active, Not Active, Not Active, Active\n",
+			[4]float64{40, 60, 200, 1800},
+			[]sample.GPUStat{{Index: 0, UUID: "GPU-uuid-0", Name: "GPU", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800,
+				PowerLimitW: 350, MemClockMHz: 1593, FanPct: 42, PCIEGenCur: 5, PCIEGenMax: 5, PCIELaneCur: 16, PCIELaneMax: 16,
+				Throttle: []string{"SW Power Cap", "HW Power Brake"}}},
+		},
+		{
+			"diagnostics unavailable",
+			"0, GPU-uuid-0, GPU, 1000, 8000, 40, 20, 60, 200, 1800, [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], Not Active, Not Active, Not Active, Not Active, Not Active\n",
+			[4]float64{40, 60, 200, 1800},
+			[]sample.GPUStat{{Index: 0, UUID: "GPU-uuid-0", Name: "GPU", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800}},
+		},
+		{
 			"no trailing newline",
 			"0, GPU-uuid-0, GPU, 100, 1000, 10, 50, 100, 1000, 1000\n1, GPU-uuid-1, GPU, 200, 1000, 30, 50, 100, 1000, 1200",
 			[4]float64{20, 100, 2000, 1100},
@@ -77,11 +93,44 @@ func TestParseNvidiaSMI(t *testing.T) {
 				t.Fatalf("got %d GPUs, want %d: %+v", len(reading.GPUs), len(test.gpus), reading.GPUs)
 			}
 			for index, want := range test.gpus {
-				if got := reading.GPUs[index]; got != want {
+				if got := reading.GPUs[index]; !reflect.DeepEqual(got, want) {
 					t.Errorf("GPU %d = %+v, want %+v", index, got, want)
 				}
 			}
 		})
+	}
+}
+
+// The driver accepts only some diagnostic fields: the query carries exactly
+// those fields, in the order of nvidiaDiagFields, and the parser consumes
+// the columns the same way.
+func TestParseNvidiaSMIPartialDiagnostics(t *testing.T) {
+	// power.limit and the PCIe fields; memory clock, fan, and the throttle
+	// reasons stay out.
+	nvidiaDiag.mask = []int8{0, -1, -1, 0, 0, 0, 0, -1, -1, -1, -1, -1}
+	defer func() { nvidiaDiag.mask = nil }()
+	reading := parseNvidiaSMI([]byte("0, GPU-uuid-0, GPU, 1000, 8000, 40, 20, 60, 200, 1800, 350, 5, 5, 16, 16\n"))
+	want := sample.GPUStat{Index: 0, UUID: "GPU-uuid-0", Name: "GPU", VRAMUsedMB: 1000, VRAMTotalMB: 8000,
+		UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800,
+		PowerLimitW: 350, PCIEGenCur: 5, PCIEGenMax: 5, PCIELaneCur: 16, PCIELaneMax: 16}
+	if len(reading.GPUs) != 1 || !reflect.DeepEqual(reading.GPUs[0], want) {
+		t.Fatalf("got %+v, want %+v", reading.GPUs, want)
+	}
+}
+
+func TestNvidiaDiagQuery(t *testing.T) {
+	if got := nvidiaDiagQuery(nil); !strings.Contains(got, "power.limit") || !strings.Contains(got, "clocks_throttle_reasons.hw_power_brake_slowdown") {
+		t.Errorf("nil mask = %q, want all fields under their first name", got)
+	}
+	// Field 11 (HW Power Brake) answered under its second name: the query
+	// must carry the clocks_event_reasons name, not the rejected one.
+	mask := make([]int8, len(nvidiaDiagFields))
+	for i := range mask {
+		mask[i] = -1
+	}
+	mask[11] = 1
+	if got, want := nvidiaDiagQuery(mask), ",clocks_event_reasons.hw_power_brake_slowdown"; got != want {
+		t.Errorf("mask = %q, want %q", got, want)
 	}
 }
 

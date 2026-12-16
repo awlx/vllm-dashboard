@@ -11,9 +11,11 @@ the host. One Go binary monitors one node or a fleet of nodes.
 - Live charts for throughput, latency, requests, KV cache, prefix cache, and
   speculative decoding.
 - A per-GPU table with VRAM attributed to each model (color-coded
-  segments), memory busy, utilization, temperature, power, and clock, from
-  `nvidia-smi` or `amd-smi`. In the single-model view the table shows only
-  the GPUs that model uses.
+  segments), memory busy, utilization, temperature, power against its limit,
+  and clock, from `nvidia-smi` or `amd-smi`. A GPU that throttles carries a
+  badge; clicking a row expands the fan speed, the PCIe link, and the memory
+  clock. In the single-model view the table shows only the GPUs that model
+  uses.
 - Host data from `/proc` and sysfs.
 - Automatic discovery of local vLLM and TensorFold servers.
 - Fleet view of many nodes and models.

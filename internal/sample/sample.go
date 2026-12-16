@@ -48,6 +48,21 @@ type GPUStat struct {
 	TempC       float64 `json:"temp_c"`
 	PowerW      float64 `json:"power_w"`
 	ClockMHz    float64 `json:"clock_mhz"`
+
+	// Diagnostic fields. Zero or empty means the GPU tool did not report
+	// them: a passively cooled card has no fan speed, and amd-smi reports no
+	// PCIe or memory clock.
+	PowerLimitW float64  `json:"power_limit_w,omitempty"`
+	MemClockMHz float64  `json:"mem_clock_mhz,omitempty"`
+	FanPct      float64  `json:"fan_pct,omitempty"`
+	PCIEGenCur  int      `json:"pcie_gen_cur,omitempty"`
+	PCIEGenMax  int      `json:"pcie_gen_max,omitempty"`
+	PCIELaneCur int      `json:"pcie_lane_cur,omitempty"`
+	PCIELaneMax int      `json:"pcie_lane_max,omitempty"`
+	// Throttle lists the active clock-throttle reasons, for example
+	// "SW Power Cap" or "HW Thermal Slowdown". GPU idle is not a reason: a
+	// server between requests is idle by design.
+	Throttle []string `json:"throttle,omitempty"`
 }
 
 // GPUModelMem is the VRAM that one model uses on one GPU. Model is the key

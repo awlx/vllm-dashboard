@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"encoding/csv"
 	"iter"
+	"log"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/awlx/vllm-dashboard/internal/sample"
 )
@@ -40,12 +42,23 @@ func Scrape() Reading {
 	return scrapeAMD()
 }
 
+// nvidiaCoreFields are the fields every driver reports. The diagnostic
+// fields of nvidiaDiagFields follow them in the query when the driver
+// accepts them.
+const nvidiaCoreFields = "index,uuid,name,memory.used,memory.total,utilization.gpu,utilization.memory,temperature.gpu,power.draw,clocks.current.graphics"
+
 func scrapeNvidia() Reading {
-	out, err := commandOutput("nvidia-smi",
-		"--query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu,utilization.memory,temperature.gpu,power.draw,clocks.current.graphics",
+	nvidiaDiag.Do(probeNvidiaDiagnostics)
+	out, err := commandOutput("nvidia-smi", "--query-gpu="+nvidiaCoreFields+nvidiaDiagQuery(nvidiaDiag.mask),
 		"--format=csv,noheader,nounits")
 	if err != nil {
-		return Reading{}
+		// The probed query must work; should nvidia-smi still fail, retry
+		// with the core fields so that the GPU data survives.
+		out, err = commandOutput("nvidia-smi", "--query-gpu="+nvidiaCoreFields,
+			"--format=csv,noheader,nounits")
+		if err != nil {
+			return Reading{}
+		}
 	}
 	reading := parseNvidiaSMI(out)
 	if apps, err := commandOutput("nvidia-smi",
@@ -67,14 +80,157 @@ const (
 	nvidiaTemp
 	nvidiaPower
 	nvidiaClock
-	nvidiaFieldCount
+	// nvidiaCoreCount is the number of fields of the core query. The
+	// diagnostic columns of the extended query start there.
+	nvidiaCoreCount
 )
+
+// nvidiaDiagField is one diagnostic field of the extended query: the names
+// nvidia-smi may know it under and the way the field fills the GPUStat.
+// Drivers renamed some fields across versions, so the names are the candidates
+// the probe tries in order. The fields are queried and parsed in this order.
+type nvidiaDiagField struct {
+	names []string
+	apply func(gpu *sample.GPUStat, value string)
+}
+
+var nvidiaDiagFields = []nvidiaDiagField{
+	{[]string{"power.limit"}, func(gpu *sample.GPUStat, value string) {
+		if v, ok := nvidiaField(value); ok {
+			gpu.PowerLimitW = v
+		}
+	}},
+	{[]string{"clocks.current.memory"}, func(gpu *sample.GPUStat, value string) {
+		if v, ok := nvidiaField(value); ok {
+			gpu.MemClockMHz = v
+		}
+	}},
+	{[]string{"fan.speed"}, func(gpu *sample.GPUStat, value string) {
+		if v, ok := nvidiaField(value); ok {
+			gpu.FanPct = v
+		}
+	}},
+	// Recent drivers deprecated pcie.link.gen.current in favour of the
+	// identically valued pcie.link.gen.gpucurrent; both are candidates.
+	{[]string{"pcie.link.gen.current", "pcie.link.gen.gpucurrent"}, func(gpu *sample.GPUStat, value string) {
+		if v, ok := nvidiaField(value); ok {
+			gpu.PCIEGenCur = int(v)
+		}
+	}},
+	{[]string{"pcie.link.gen.max"}, func(gpu *sample.GPUStat, value string) {
+		if v, ok := nvidiaField(value); ok {
+			gpu.PCIEGenMax = int(v)
+		}
+	}},
+	{[]string{"pcie.link.width.current"}, func(gpu *sample.GPUStat, value string) {
+		if v, ok := nvidiaField(value); ok {
+			gpu.PCIELaneCur = int(v)
+		}
+	}},
+	{[]string{"pcie.link.width.max"}, func(gpu *sample.GPUStat, value string) {
+		if v, ok := nvidiaField(value); ok {
+			gpu.PCIELaneMax = int(v)
+		}
+	}},
+	// Driver 555 renamed the reason family from clocks_throttle_reasons to
+	// clocks_event_reasons and kept the old names as query aliases, so every
+	// reason carries both names for the probe. The power brake reason was
+	// always hw_power_brake_slowdown in nvidia-smi — only the DCGM constant
+	// drops the suffix. There is no thermal brake reason: the thermal
+	// reasons are the sw/hw thermal slowdowns above.
+	nvidiaThrottleField([]string{"clocks_throttle_reasons.sw_power_cap", "clocks_event_reasons.sw_power_cap"}, "SW Power Cap"),
+	nvidiaThrottleField([]string{"clocks_throttle_reasons.hw_slowdown", "clocks_event_reasons.hw_slowdown"}, "HW Slowdown"),
+	nvidiaThrottleField([]string{"clocks_throttle_reasons.sw_thermal_slowdown", "clocks_event_reasons.sw_thermal_slowdown"}, "SW Thermal Slowdown"),
+	nvidiaThrottleField([]string{"clocks_throttle_reasons.hw_thermal_slowdown", "clocks_event_reasons.hw_thermal_slowdown"}, "HW Thermal Slowdown"),
+	nvidiaThrottleField([]string{"clocks_throttle_reasons.hw_power_brake_slowdown", "clocks_event_reasons.hw_power_brake_slowdown"}, "HW Power Brake"),
+}
+
+// nvidiaThrottleField builds the definition of one clock-throttle reason.
+// nvidia-smi reports each reason as "Active" or "Not Active". GPU idle stays
+// out of the list: a server between requests is idle by design and must not
+// look like a problem.
+func nvidiaThrottleField(names []string, reason string) nvidiaDiagField {
+	return nvidiaDiagField{names: names, apply: func(gpu *sample.GPUStat, value string) {
+		if strings.EqualFold(strings.TrimSpace(value), "Active") {
+			gpu.Throttle = append(gpu.Throttle, reason)
+		}
+	}}
+}
+
+// nvidiaDiag caches which diagnostic fields the driver accepts: one entry
+// per field holding the index of the accepted candidate name, or -1 when no
+// candidate works. The probe runs once, on the first scrape. A nil mask means
+// "all fields supported under their first name", which is also what the
+// parser assumes before any probe ran.
+var nvidiaDiag struct {
+	sync.Once
+	mask []int8
+}
+
+// probeNvidiaDiagnostics finds the diagnostic fields the driver accepts.
+// The fast path asks for all of them under their first name in one query;
+// when the driver rejects the query, every field is asked on its own and
+// under each of its candidate names, so that a host keeps whatever
+// diagnostics it can report under whatever name its driver knows. The
+// fields no candidate answers are logged once. A host without a working
+// nvidia-smi — an AMD box, or a driver too old for the core query — has
+// nothing to probe and stays quiet.
+func probeNvidiaDiagnostics() {
+	if _, err := commandOutput("nvidia-smi", "--query-gpu="+nvidiaCoreFields+nvidiaDiagQuery(nil),
+		"--format=csv,noheader,nounits"); err == nil {
+		return
+	}
+	if _, err := commandOutput("nvidia-smi", "--query-gpu="+nvidiaCoreFields,
+		"--format=csv,noheader,nounits"); err != nil {
+		return
+	}
+	mask := make([]int8, len(nvidiaDiagFields))
+	var missing []string
+	for i, field := range nvidiaDiagFields {
+		mask[i] = -1
+		for j, name := range field.names {
+			if _, err := commandOutput("nvidia-smi", "--query-gpu="+name,
+				"--format=csv,noheader,nounits"); err == nil {
+				mask[i] = int8(j)
+				break
+			}
+		}
+		if mask[i] < 0 {
+			missing = append(missing, field.names[0])
+		}
+	}
+	nvidiaDiag.mask = mask
+	log.Printf("gpu: nvidia-smi rejects the diagnostic fields %s; they stay out of the GPU query",
+		strings.Join(missing, ", "))
+}
+
+// nvidiaDiagQuery returns the diagnostic part of the query, led by a comma,
+// with the accepted name of every field the mask keeps. A nil mask selects
+// all fields under their first name.
+func nvidiaDiagQuery(mask []int8) string {
+	var names []string
+	for i, field := range nvidiaDiagFields {
+		j := 0
+		if mask != nil {
+			if mask[i] < 0 {
+				continue
+			}
+			j = int(mask[i])
+		}
+		names = append(names, field.names[j])
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "," + strings.Join(names, ",")
+}
 
 // parseNvidiaSMI reads one CSV line per GPU. Fields that contain a comma are
 // double-quoted by nvidia-smi, so the lines are read with a CSV reader
 // instead of a plain split. Utilization, temperature, and clock are averaged
 // over the GPUs that report them. Power is summed. Values such as "[N/A]"
-// are skipped.
+// are skipped. Lines of the core query carry nvidiaCoreCount fields only;
+// the diagnostic fields are parsed when they are present.
 func parseNvidiaSMI(out []byte) Reading {
 	reading := Reading{}
 	// Sums and counts of the fields that are averaged into the aggregate
@@ -82,7 +238,7 @@ func parseNvidiaSMI(out []byte) Reading {
 	var utilSum, tempSum, clockSum float64
 	var utilN, tempN, clockN int
 	for fields := range csvLines(out) {
-		if len(fields) < nvidiaFieldCount {
+		if len(fields) < nvidiaCoreCount {
 			continue
 		}
 		gpu := sample.GPUStat{
@@ -120,6 +276,7 @@ func parseNvidiaSMI(out []byte) Reading {
 			clockSum += v
 			clockN++
 		}
+		parseNvidiaDiagnostics(&gpu, fields)
 		reading.GPUs = append(reading.GPUs, gpu)
 	}
 	if utilN > 0 {
@@ -132,6 +289,26 @@ func parseNvidiaSMI(out []byte) Reading {
 		reading.Clock = clockSum / float64(clockN)
 	}
 	return reading
+}
+
+// parseNvidiaDiagnostics fills the diagnostic fields of gpu from the CSV
+// columns that follow the core fields. The columns carry the fields that
+// nvidiaDiagQuery requested, in the order of nvidiaDiagFields; the parser
+// consumes them in the same order. Fields the probe rejected carry no column
+// and are skipped; before the probe ran, the mask is nil and the parser
+// reads the full extended layout.
+func parseNvidiaDiagnostics(gpu *sample.GPUStat, fields []string) {
+	col := nvidiaCoreCount
+	for i, field := range nvidiaDiagFields {
+		if nvidiaDiag.mask != nil && nvidiaDiag.mask[i] < 0 {
+			continue
+		}
+		if col >= len(fields) {
+			break
+		}
+		field.apply(gpu, fields[col])
+		col++
+	}
 }
 
 // parseComputeApps reads one "pid, gpu_uuid, used_memory" line per process

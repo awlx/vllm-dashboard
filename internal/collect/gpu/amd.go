@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/awlx/vllm-dashboard/internal/sample"
@@ -27,7 +28,11 @@ func scrapeAMD() Reading {
 	if err != nil {
 		return Reading{}
 	}
-	return parseAMDSMIMetrics(out)
+	reading := parseAMDSMIMetrics(out)
+	if len(reading.GPUs) > 0 {
+		applyAMDPowerLimits(&reading, amdPowerLimits())
+	}
+	return reading
 }
 
 // parseAMDSMIMetrics reads `amd-smi metric --json` output. It accepts the
@@ -36,7 +41,9 @@ func scrapeAMD() Reading {
 // or "N/A". Utilization, temperature, and clock are averaged over the GPUs
 // that report them. Power is summed. The VRAM section only appears when
 // amd-smi metric runs with the --mem-usage flag, and reports MB under
-// mem_usage.used_vram and mem_usage.total_vram.
+// mem_usage.used_vram and mem_usage.total_vram. No amd-smi release carries
+// the power limit in the metric output; applyAMDPowerLimits fills it from
+// `amd-smi static --limit`.
 func parseAMDSMIMetrics(out []byte) Reading {
 	reading := Reading{}
 	gpus := amdSMIGPUs(out)
@@ -72,6 +79,11 @@ func parseAMDSMIMetrics(out []byte) Reading {
 			[]string{"power", "current_power"}); ok {
 			stat.PowerW = v
 			reading.Power += v
+		}
+		if status, ok := firstAMDString(gpu, []string{"power", "throttle_status"}); ok &&
+			amdThrottled(status) {
+			// amd-smi reports no per-reason breakdown, only the state.
+			stat.Throttle = []string{"Throttled"}
 		}
 		if v, ok := firstAMDValue(gpu,
 			[]string{"clock", "gfx_0", "clk"},
@@ -124,22 +136,53 @@ func amdSMIGPUs(out []byte) []map[string]any {
 	return gpus
 }
 
+// amdNode walks a key path through the parsed JSON and returns the node at
+// the path, or nil when the path does not exist.
+func amdNode(gpu map[string]any, path []string) any {
+	var node any = gpu
+	for _, key := range path {
+		m, ok := node.(map[string]any)
+		if !ok {
+			return nil
+		}
+		node = m[key]
+	}
+	return node
+}
+
 func firstAMDValue(gpu map[string]any, paths ...[]string) (float64, bool) {
 	for _, path := range paths {
-		var node any = gpu
-		for _, key := range path {
-			m, ok := node.(map[string]any)
-			if !ok {
-				node = nil
-				break
-			}
-			node = m[key]
-		}
-		if v, ok := amdNumber(node); ok {
+		if v, ok := amdNumber(amdNode(gpu, path)); ok {
 			return v, true
 		}
 	}
 	return 0, false
+}
+
+// amdThrottled reports whether a throttle_status value means the GPU is
+// throttling. amd-smi emits "THROTTLED", "UNTHROTTLED", or "N/A" on every
+// release; any other non-empty state counts as throttling.
+func amdThrottled(status string) bool {
+	status = strings.TrimSpace(status)
+	return status != "" &&
+		!strings.EqualFold(status, "UNTHROTTLED") &&
+		!strings.EqualFold(status, "N/A")
+}
+
+// firstAMDString returns the first path whose node is a string. Status
+// values such as throttle_status may also arrive wrapped in a
+// {"value": ...} object, like the numeric values.
+func firstAMDString(gpu map[string]any, paths ...[]string) (string, bool) {
+	for _, path := range paths {
+		node := amdNode(gpu, path)
+		if m, ok := node.(map[string]any); ok {
+			node = m["value"]
+		}
+		if s, ok := node.(string); ok {
+			return s, true
+		}
+	}
+	return "", false
 }
 
 func amdNumber(v any) (float64, bool) {
@@ -156,4 +199,80 @@ func amdNumber(v any) (float64, bool) {
 		return amdNumber(x["value"])
 	}
 	return 0, false
+}
+
+// amdLimitTTL bounds how long power limits read from `amd-smi static
+// --limit` stay valid. The limits change only when an admin reconfigures
+// the power cap, so the static query runs once per TTL instead of on every
+// poll. A failed query is cached for the same period.
+const amdLimitTTL = 10 * time.Minute
+
+var amdLimits struct {
+	sync.Mutex
+	at     time.Time
+	limits map[int]float64
+}
+
+// amdPowerLimits returns the power limit in watts of every GPU, read from
+// `amd-smi static --limit` and cached for amdLimitTTL.
+func amdPowerLimits() map[int]float64 {
+	amdLimits.Lock()
+	if !amdLimits.at.IsZero() && time.Since(amdLimits.at) < amdLimitTTL {
+		limits := amdLimits.limits
+		amdLimits.Unlock()
+		return limits
+	}
+	amdLimits.Unlock()
+	limits := map[int]float64{}
+	if out, err := commandOutput("amd-smi", "static", "--limit", "--json"); err == nil {
+		limits = parseAMDPowerLimits(out)
+	}
+	amdLimits.Lock()
+	amdLimits.at = time.Now()
+	amdLimits.limits = limits
+	amdLimits.Unlock()
+	return limits
+}
+
+// applyAMDPowerLimits fills the power limit of every GPU the static output
+// covers. GPUs without a readable limit stay without one.
+func applyAMDPowerLimits(reading *Reading, limits map[int]float64) {
+	for i := range reading.GPUs {
+		gpu := &reading.GPUs[i]
+		if v, ok := limits[gpu.Index]; ok {
+			gpu.PowerLimitW = v
+		}
+	}
+}
+
+// parseAMDPowerLimits reads `amd-smi static --limit --json` output and
+// returns the power limit in watts of every GPU. Entries without a "gpu"
+// key fall back to their position in the output. GPUs without a readable
+// positive limit are absent from the map.
+func parseAMDPowerLimits(out []byte) map[int]float64 {
+	limits := map[int]float64{}
+	for i, gpu := range amdSMIGPUs(out) {
+		index := i
+		if v, ok := firstAMDValue(gpu, []string{"gpu"}); ok {
+			index = int(v)
+		}
+		for _, path := range amdLimitPaths {
+			if v, ok := firstAMDValue(gpu, path); ok && v > 0 {
+				limits[index] = v
+				break
+			}
+		}
+	}
+	return limits
+}
+
+// amdLimitPaths are the limit locations to try, most specific first: the
+// configured cap (socket) before the hardware maximum, the nested sensor
+// layout of ROCm 7.1 and newer (limit.ppt0.socket_power_limit) before the
+// flat layout of ROCm 6.x and 7.0 (limit.socket_power).
+var amdLimitPaths = [][]string{
+	{"limit", "ppt0", "socket_power_limit"},
+	{"limit", "socket_power"},
+	{"limit", "ppt0", "max_power_limit"},
+	{"limit", "max_power"},
 }

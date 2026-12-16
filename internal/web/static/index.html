@@ -305,6 +305,34 @@
   }
   .gpu-table .gpu-id { font-weight: 650; }
   .gpu-table .gpu-sub { color: var(--muted); font-size: 11px; font-weight: 400; margin-left: 7px; }
+  .gpu-table .gpu-row { cursor: pointer; }
+  .gpu-table .gpu-caret {
+    display: inline-block;
+    margin-right: 7px;
+    color: var(--muted);
+    font-size: 10px;
+    transition: transform .15s;
+  }
+  .gpu-table .gpu-row.expanded .gpu-caret { transform: rotate(90deg); }
+  .throttle-badge, .throttle-chip {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(251, 191, 36, 0.12);
+    border: 1px solid rgba(251, 191, 36, 0.4);
+    color: var(--warn);
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    vertical-align: middle;
+  }
+  .gpu-table .gpu-detail td { background: rgba(255, 255, 255, 0.02); padding: 8px 12px 10px 31px; }
+  .gpu-detail-grid { display: flex; flex-wrap: wrap; gap: 6px 26px; }
+  .gpu-detail-item { font-size: 12px; font-variant-numeric: tabular-nums; }
+  .gpu-detail-item .k { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; margin-right: 7px; }
+  .gpu-detail-item .warn { color: var(--warn); }
   .gpu-node + .gpu-node { margin-top: 14px; }
   .gpu-node-title {
     font-size: 11px;
@@ -1269,27 +1297,66 @@ function gpuModelEntries(models, index) {
   return entries;
 }
 
+// Expansion state of the GPU detail rows. It survives the re-renders of the
+// refresh loop. Keys are "<scope>|<gpu index>", the scope is the selected
+// model view or the fleet node name.
+const gpuExpanded = new Set();
+
+// The throttle badge of one GPU. Only active reasons show up; GPU idle never
+// reaches this list.
+function gpuThrottleHTML(g) {
+  if (!g.throttle || !g.throttle.length) return '';
+  return `<span class="throttle-badge" title="Throttled: ${esc(g.throttle.join(', '))}">throttled</span>`;
+}
+
+// The expandable detail row of one GPU: fan, PCIe link, and memory clock.
+// Values the GPU tool does not report show as n/a.
+function gpuDetailHTML(g) {
+  const fan = g.fan_pct > 0 ? `${g.fan_pct.toFixed(0)} %` : 'n/a';
+  let pcie = 'n/a';
+  if (g.pcie_gen_max > 0 || g.pcie_lane_max > 0) {
+    pcie = `Gen ${g.pcie_gen_cur}/${g.pcie_gen_max} · ×${g.pcie_lane_cur}/${g.pcie_lane_max}`;
+    const degraded = (g.pcie_gen_max > 0 && g.pcie_gen_cur < g.pcie_gen_max) ||
+      (g.pcie_lane_max > 0 && g.pcie_lane_cur < g.pcie_lane_max);
+    if (degraded) pcie = `<span class="warn">${pcie}</span>`;
+  }
+  const memClock = g.mem_clock_mhz > 0 ? `${g.mem_clock_mhz.toFixed(0)} MHz` : 'n/a';
+  return `<div class="gpu-detail-grid">
+    <span class="gpu-detail-item"><span class="k">Fan</span>${fan}</span>
+    <span class="gpu-detail-item"><span class="k">PCIe</span>${pcie}</span>
+    <span class="gpu-detail-item"><span class="k">Memory clock</span>${memClock}</span>
+  </div>`;
+}
+
 // Builds the per-GPU hardware table: VRAM split by model, memory busy,
-// utilization, temperature, power, and clock.
-function gpuTableHTML(gpus, models) {
+// utilization, temperature, power against the power limit, and clock. The
+// scope keys the detail-row expansion state and separates the tables of the
+// model view from the fleet view.
+function gpuTableHTML(gpus, models, scope) {
   if (!gpus || !gpus.length) {
     return '<div class="gpu-empty">No GPU data</div>';
   }
   const rows = gpus.map(g => {
     const name = g.name ? `<span class="gpu-sub">${esc(g.name)}</span>` : '';
+    const key = `${scope}|${g.index}`;
+    const expanded = gpuExpanded.has(key);
     const segments = gpuModelEntries(models, g.index).map(m => {
       const width = g.vram_total_mb > 0 ? (m.mb / g.vram_total_mb) * 100 : 0;
       return `<span class="vram-seg" style="width:${Math.min(100, Math.max(0, width)).toFixed(2)}%;background:${modelColor(m.model)}" title="${esc(modelName(m.model))}: ${(m.mb / 1024).toFixed(1)} GB"></span>`;
     }).join('');
-    return `<tr>
-      <td class="gpu-id">GPU ${g.index}${name}</td>
+    const power = g.power_limit_w > 0
+      ? `${g.power_w.toFixed(1)} / ${g.power_limit_w.toFixed(0)} W`
+      : `${g.power_w.toFixed(1)} W`;
+    return `<tr class="gpu-row${expanded ? ' expanded' : ''}" data-gpu="${esc(key)}">
+      <td class="gpu-id"><span class="gpu-caret">▸</span>GPU ${g.index}${name}${gpuThrottleHTML(g)}</td>
       <td><div class="vram-cell"><span>${(g.vram_used_mb / 1024).toFixed(1)} <span class="vram-total">/ ${(g.vram_total_mb / 1024).toFixed(1)} GB</span></span><div class="vram-bar">${segments}</div></div></td>
       <td>${g.mem_util_pct.toFixed(0)}%</td>
       <td>${g.util_pct.toFixed(0)}%</td>
       <td>${g.temp_c.toFixed(0)} °C</td>
-      <td>${g.power_w.toFixed(1)} W</td>
+      <td>${power}</td>
       <td>${g.clock_mhz.toFixed(0)} MHz</td>
-    </tr>`;
+    </tr>
+    <tr class="gpu-detail"${expanded ? '' : ' hidden'}><td colspan="7">${gpuDetailHTML(g)}</td></tr>`;
   }).join('');
   return `<table class="gpu-table">
     <thead><tr><th>GPU</th><th>VRAM</th><th>Mem busy</th><th>Util</th><th>Temp</th><th>Power</th><th>Clock</th></tr></thead>
@@ -1343,7 +1410,7 @@ function renderGPUs(last) {
   const models = last.gpu_models || [];
   const visible = visibleGPUs(last, selectedModel);
   const visibleModels = models.filter(m => visible.some(g => g.index === m.gpu));
-  setHTML(document.getElementById('gpu_panel'), gpuTableHTML(visible, visibleModels) + gpuLegendHTML([{gpus: visible, models: visibleModels}]));
+  setHTML(document.getElementById('gpu_panel'), gpuTableHTML(visible, visibleModels, selectedModel) + gpuLegendHTML([{gpus: visible, models: visibleModels}]));
 }
 
 function renderGPUsFleet(nodes) {
@@ -1351,11 +1418,17 @@ function renderGPUsFleet(nodes) {
     const latest = node.latest || {};
     return {gpus: latest.gpus || [], models: latest.gpu_models || []};
   });
-  const blocks = nodes.map((node, i) => `
+  const blocks = nodes.map((node, i) => {
+    const throttled = entries[i].gpus.filter(g => g.throttle && g.throttle.length);
+    const chip = throttled.length
+      ? `<span class="throttle-chip" title="${esc(throttled.map(g => `GPU ${g.index}: ${g.throttle.join(', ')}`).join(' · '))}">throttled</span>`
+      : '';
+    return `
     <div class="gpu-node">
-      <div class="gpu-node-title">${esc(node.node_name)}</div>
-      ${gpuTableHTML(entries[i].gpus, entries[i].models)}
-    </div>`).join('');
+      <div class="gpu-node-title">${esc(node.node_name)}${chip}</div>
+      ${gpuTableHTML(entries[i].gpus, entries[i].models, node.node_name)}
+    </div>`;
+  }).join('');
   setHTML(document.getElementById('gpu_panel'), blocks + gpuLegendHTML(entries));
 }
 
@@ -1589,6 +1662,20 @@ document.querySelector('.model-switcher').addEventListener('click', event => {
   updateHostMetricVisibility();
   if (selectedModel === 'all') overviewTask.now();
   viewTasks.forEach(task => task.now());
+});
+
+// Toggles the detail row of a GPU. One listener on the panel: the tables are
+// rebuilt on every refresh, the listener survives.
+document.getElementById('gpu_panel').addEventListener('click', event => {
+  const row = event.target.closest('tr.gpu-row');
+  if (!row) return;
+  const detail = row.nextElementSibling;
+  if (!detail || !detail.classList.contains('gpu-detail')) return;
+  detail.hidden = !detail.hidden;
+  row.classList.toggle('expanded', !detail.hidden);
+  const key = row.dataset.gpu;
+  if (detail.hidden) gpuExpanded.delete(key);
+  else gpuExpanded.add(key);
 });
 
 // Each task waits for its previous run to finish before it schedules the
