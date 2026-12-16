@@ -2,10 +2,16 @@
 package sample
 
 type Sample struct {
-	Time              int64         `json:"t"`
-	Running           float64       `json:"running"`
-	Waiting           float64       `json:"waiting"`
-	KVCachePct        float64       `json:"kv_cache_pct"`
+	Time       int64   `json:"t"`
+	Running    float64 `json:"running"`
+	Waiting    float64 `json:"waiting"`
+	KVCachePct float64 `json:"kv_cache_pct"`
+	// KV-cache configuration from the engine's cache_config_info metric.
+	// Zero or empty means the endpoint does not export it.
+	KVCacheTokens     float64       `json:"kv_cache_tokens,omitempty"`     // total capacity in tokens
+	KVCacheDtype      string        `json:"kv_cache_dtype,omitempty"`      // e.g. "fp8" or "auto"
+	GPUMemBudget      float64       `json:"gpu_mem_budget,omitempty"`      // gpu_memory_utilization fraction
+	KVCacheOffloadGB  float64       `json:"kv_cache_offload_gb,omitempty"` // CPU KV offload in GiB
 	PromptTokPerSec   float64       `json:"prompt_tps"`
 	GenTokPerSec      float64       `json:"gen_tps"`
 	GPUUtilPct        float64       `json:"gpu_util_pct"`

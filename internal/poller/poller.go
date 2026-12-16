@@ -226,21 +226,21 @@ func attributeGPUModels(reading gpu.Reading, keys map[int]string) []sample.GPUMo
 }
 
 func (p *Poller) pollModel(model config.Model, shared sample.Sample, now time.Time) {
-	metrics, err := vllm.Scrape(model.MetricsURL)
+	metrics, cache, err := vllm.Scrape(model.MetricsURL)
 	if err == nil && !p.store.LastPollSuccess(model.Key) {
 		// The engine came back, maybe with a new process or model.
 		p.procs.Invalidate(model.Key)
 	}
 	identity, _ := p.procs.Identity(model)
 	p.store.Update(model.Key, func(state *store.ModelState) {
-		s, at := recordScrape(state, model, identity, shared, metrics, err, now)
+		s, at := recordScrape(state, model, identity, shared, metrics, cache, err, now)
 		p.store.Append(state, s, at)
 	})
 }
 
 // recordScrape updates the counters of state and returns the new sample
 // and its time. The caller appends the sample to the history.
-func recordScrape(state *store.ModelState, model config.Model, identity sample.ServerInfo, shared sample.Sample, metrics map[string]float64, err error, now time.Time) (sample.Sample, time.Time) {
+func recordScrape(state *store.ModelState, model config.Model, identity sample.ServerInfo, shared sample.Sample, metrics map[string]float64, cache vllm.CacheConfig, err error, now time.Time) (sample.Sample, time.Time) {
 	state.ModelName = process.DisplayName(identity, model.Name)
 	s := shared
 	// Model timestamps describe completion of this scrape, not the beginning
@@ -257,6 +257,10 @@ func recordScrape(state *store.ModelState, model config.Model, identity sample.S
 		s.Running = metrics["vllm:num_requests_running"]
 		s.Waiting = metrics["vllm:num_requests_waiting"]
 		s.KVCachePct = metrics["vllm:kv_cache_usage_perc"] * 100
+		s.KVCacheTokens = cache.KVCacheTokens
+		s.KVCacheDtype = cache.CacheDtype
+		s.GPUMemBudget = cache.MemUtilFrac
+		s.KVCacheOffloadGB = cache.OffloadGB
 		s.PreemptionsTotal = metrics["vllm:num_preemptions_total"]
 		s.CompletedRequests = metrics["vllm:request_success_total"]
 

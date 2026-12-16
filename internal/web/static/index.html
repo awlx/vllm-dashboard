@@ -104,6 +104,7 @@
   .status-dot.online { background: var(--good); box-shadow: 0 0 7px var(--good); }
   .model-stat .k { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
   .model-stat .v { margin-top: 5px; font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .model-stat .cap { margin-top: 3px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -428,7 +429,7 @@
     <div class="card" data-host-metric><div class="label">GPU Temp</div><div class="value" id="gpu_temp">–<span class="unit">°C</span></div></div>
     <div class="card" data-host-metric><div class="label">GPU Power</div><div class="value" id="gpu_power">–<span class="unit">W</span></div></div>
     <div class="card" data-host-metric><div class="label">GPU Memory</div><div class="value" id="gpu_mem">–<span class="unit">%</span></div><div class="sub-value" id="gpu_mem_gb"></div></div>
-    <div class="card"><div class="label">KV Cache Usage</div><div class="value" id="kv_cache">–<span class="unit">%</span></div></div>
+    <div class="card"><div class="label">KV Cache Usage</div><div class="value" id="kv_cache">–<span class="unit">%</span></div><div class="sub-value" id="kv_cache_sub"></div></div>
     <div class="card"><div class="label">Running Requests</div><div class="value" id="running">–</div></div>
     <div class="card"><div class="label">Waiting Requests</div><div class="value" id="waiting">–</div></div>
     <div class="card"><div class="label">Prompt Throughput</div><div class="value" id="prompt_tps">–<span class="unit">tok/s</span></div></div>
@@ -1476,6 +1477,9 @@ async function refresh() {
     setValue('gpu_temp', last.gpu_temp_c.toFixed(0));
     setValue('gpu_power', last.gpu_power_w.toFixed(1));
     setValue('kv_cache', last.kv_cache_pct.toFixed(1));
+    // The config sub-label describes one engine, so it stays empty in the
+    // combined view, where the samples of all models are merged.
+    setText(document.getElementById('kv_cache_sub'), model === 'all' ? '' : kvCacheConfigParts(last).join(' · '));
     setText(document.getElementById('running'), last.running.toFixed(0));
     setText(document.getElementById('waiting'), last.waiting.toFixed(0));
     setValue('prompt_tps', last.prompt_tps.toFixed(0));
@@ -1601,6 +1605,22 @@ function formatTokens(n) {
   return n.toFixed(0);
 }
 
+// The KV-cache configuration the engine exports via its cache_config_info
+// metric: used tokens against the capacity, cache dtype, GPU-memory budget,
+// and CPU offload. Empty when the endpoint exports no cache config, which
+// older vLLM versions and TensorFold do not.
+function kvCacheConfigParts(s) {
+  const parts = [];
+  if (s.kv_cache_tokens > 0) {
+    const used = (s.kv_cache_pct || 0) / 100 * s.kv_cache_tokens;
+    parts.push(`${formatTokens(used)} / ${formatTokens(s.kv_cache_tokens)} tokens`);
+  }
+  if (s.kv_cache_dtype) parts.push(`KV dtype ${s.kv_cache_dtype}`);
+  if (s.gpu_mem_budget > 0) parts.push(`GPU budget ${(s.gpu_mem_budget * 100).toFixed(0)}%`);
+  if (s.kv_cache_offload_gb > 0) parts.push(`${s.kv_cache_offload_gb} GB CPU offload`);
+  return parts;
+}
+
 function updateHostMetricVisibility() {
   const showFleetOverview = selectedModel === 'all';
   document.querySelectorAll('[data-host-metric]').forEach(card => {
@@ -1656,12 +1676,14 @@ async function refreshOverview() {
     if (selectedModel === 'all') renderGPUsFleet(nodes);
     setHTML(document.getElementById('model-overview'), overviewData.map(model => {
       const latest = model.latest || {};
+      const kvParts = kvCacheConfigParts(latest);
+      const kvTip = kvParts.length ? ` title="${esc(kvParts.join(' · '))}"` : '';
       return `<div class="model-card">
         <div class="model-identity">
           <div class="model-name">${esc(model.name)}</div>
           <div class="model-status"><span class="status-dot ${model.online ? 'online' : ''}"></span>${model.online ? 'Online' : 'Offline'} · ${esc(model.node_name)} · ${formatUptime(model.info.service_uptime_seconds)}</div>
         </div>
-        <div class="model-stat"><div class="k">KV cache</div><div class="v">${(latest.kv_cache_pct || 0).toFixed(1)}%</div></div>
+        <div class="model-stat"><div class="k">KV cache</div><div class="v"${kvTip}>${(latest.kv_cache_pct || 0).toFixed(1)}%</div>${latest.kv_cache_tokens > 0 ? `<div class="cap">${formatTokens(latest.kv_cache_tokens)} tok</div>` : ''}</div>
         <div class="model-stat"><div class="k">Prefix hit</div><div class="v">${(latest.prefix_cache_hit_pct || 0).toFixed(1)}%</div></div>
         <div class="model-stat"><div class="k">Requests</div><div class="v">${(latest.running || 0).toFixed(0)} / ${(latest.waiting || 0).toFixed(0)}</div></div>
         <div class="model-stat"><div class="k">Throughput</div><div class="v">${((latest.prompt_tps || 0) + (latest.gen_tps || 0)).toFixed(0)} tok/s</div></div>
