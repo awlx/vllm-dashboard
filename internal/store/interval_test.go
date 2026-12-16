@@ -97,8 +97,8 @@ func TestLongHistoryRestartsScheduleAfterGap(t *testing.T) {
 }
 
 // Long points carry the per-GPU averages of their window so the 24h charts
-// can draw one line per GPU. Model attribution stays on the latest sample
-// only and must not be frozen into stored points.
+// can draw one line per GPU. Model attribution and the process list stay on
+// the latest sample only and must not be frozen into stored points.
 func TestLongHistoryAveragesGPUSlices(t *testing.T) {
 	state := &ModelState{}
 	start := time.Unix(1_700_000_000, 0)
@@ -112,6 +112,7 @@ func TestLongHistoryAveragesGPUSlices(t *testing.T) {
 		Time:       start.UnixMilli(),
 		GPUs:       gpus(20, 80),
 		GPUModels:  []sample.GPUModelMem{{GPU: 0, Model: "m", MB: 1000}},
+		GPUProcs:   []sample.GPUProc{{GPU: 0, PID: 42, MB: 1000}},
 		GPUUtilPct: 50,
 	}
 	AppendLongSample(state, s, start)
@@ -133,6 +134,9 @@ func TestLongHistoryAveragesGPUSlices(t *testing.T) {
 	point := state.LongHistory[1]
 	if point.GPUModels != nil {
 		t.Fatalf("long point carries model attribution: %+v", point)
+	}
+	if point.GPUProcs != nil {
+		t.Fatalf("long point carries the process list: %+v", point)
 	}
 	if len(point.GPUs) != 2 {
 		t.Fatalf("long point has %d GPUs, want 2", len(point.GPUs))

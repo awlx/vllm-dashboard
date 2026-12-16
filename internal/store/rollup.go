@@ -115,7 +115,11 @@ func (r *Rollup) result(latest sample.Sample) sample.Sample {
 		}
 	}
 	out.GPUs = r.resultGPUs()
+	// Model attribution and the process list belong to the moment of the
+	// latest poll, not to the window; they must not freeze into stored
+	// points.
 	out.GPUModels = nil
+	out.GPUProcs = nil
 	return out
 }
 
