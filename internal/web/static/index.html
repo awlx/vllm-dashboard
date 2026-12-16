@@ -1337,7 +1337,9 @@ function gpuProcHTML(procs) {
 }
 
 // The expandable detail row of one GPU: type, fan, PCIe link, memory clock,
-// and the processes on it. Values the GPU tool does not report show as n/a.
+// the active throttle reasons, and the processes on it. Values the GPU tool
+// does not report show as n/a. The throttle reasons repeat here as text so
+// they are readable on touch devices, where the badge tooltip is not.
 function gpuDetailHTML(g, procs) {
   const fan = g.fan_pct > 0 ? `${g.fan_pct.toFixed(0)} %` : 'n/a';
   let pcie = 'n/a';
@@ -1349,11 +1351,15 @@ function gpuDetailHTML(g, procs) {
   }
   const memClock = g.mem_clock_mhz > 0 ? `${g.mem_clock_mhz.toFixed(0)} MHz` : 'n/a';
   const gpuType = g.vendor ? gpuVendorLabel(g.vendor) : 'n/a';
+  const throttle = g.throttle && g.throttle.length
+    ? `<span class="gpu-detail-item"><span class="k">Reason</span><span class="warn">${esc(g.throttle.join(', '))}</span></span>`
+    : '';
   return `<div class="gpu-detail-grid">
     <span class="gpu-detail-item"><span class="k">Type</span>${gpuType}</span>
     <span class="gpu-detail-item"><span class="k">Fan</span>${fan}</span>
     <span class="gpu-detail-item"><span class="k">PCIe</span>${pcie}</span>
     <span class="gpu-detail-item"><span class="k">Memory clock</span>${memClock}</span>
+    ${throttle}
   </div>${gpuProcHTML((procs || []).filter(p => p.gpu === g.index))}`;
 }
 
