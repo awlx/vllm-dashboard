@@ -50,7 +50,7 @@ func parseAMDSMIMetrics(out []byte) Reading {
 	var utilSum, tempSum, clockSum float64
 	var utilN, tempN, clockN int
 	for _, gpu := range gpus {
-		stat := sample.GPUStat{}
+		stat := sample.GPUStat{Vendor: "amd"}
 		if v, ok := firstAMDValue(gpu, []string{"gpu"}); ok {
 			stat.Index = int(v)
 		}

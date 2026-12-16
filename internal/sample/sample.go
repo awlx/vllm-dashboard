@@ -41,6 +41,7 @@ type GPUStat struct {
 	Index       int     `json:"index"`
 	UUID        string  `json:"-"`
 	Name        string  `json:"name,omitempty"`
+	Vendor      string  `json:"vendor,omitempty"`
 	VRAMUsedMB  float64 `json:"vram_used_mb"`
 	VRAMTotalMB float64 `json:"vram_total_mb"`
 	UtilPct     float64 `json:"util_pct"`
@@ -52,13 +53,13 @@ type GPUStat struct {
 	// Diagnostic fields. Zero or empty means the GPU tool did not report
 	// them: a passively cooled card has no fan speed, and amd-smi reports no
 	// PCIe or memory clock.
-	PowerLimitW float64  `json:"power_limit_w,omitempty"`
-	MemClockMHz float64  `json:"mem_clock_mhz,omitempty"`
-	FanPct      float64  `json:"fan_pct,omitempty"`
-	PCIEGenCur  int      `json:"pcie_gen_cur,omitempty"`
-	PCIEGenMax  int      `json:"pcie_gen_max,omitempty"`
-	PCIELaneCur int      `json:"pcie_lane_cur,omitempty"`
-	PCIELaneMax int      `json:"pcie_lane_max,omitempty"`
+	PowerLimitW float64 `json:"power_limit_w,omitempty"`
+	MemClockMHz float64 `json:"mem_clock_mhz,omitempty"`
+	FanPct      float64 `json:"fan_pct,omitempty"`
+	PCIEGenCur  int     `json:"pcie_gen_cur,omitempty"`
+	PCIEGenMax  int     `json:"pcie_gen_max,omitempty"`
+	PCIELaneCur int     `json:"pcie_lane_cur,omitempty"`
+	PCIELaneMax int     `json:"pcie_lane_max,omitempty"`
 	// Throttle lists the active clock-throttle reasons, for example
 	// "SW Power Cap" or "HW Thermal Slowdown". GPU idle is not a reason: a
 	// server between requests is idle by design.

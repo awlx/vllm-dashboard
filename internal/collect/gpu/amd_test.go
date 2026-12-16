@@ -139,7 +139,7 @@ func TestParseAMDSMIMemory(t *testing.T) {
 		t.Fatalf("got %d GPUs, want 2: %+v", len(reading.GPUs), reading.GPUs)
 	}
 	first := reading.GPUs[0]
-	want := sample.GPUStat{Index: 0, VRAMUsedMB: 10240, VRAMTotalMB: 32768, UtilPct: 87, MemUtilPct: 40, TempC: 71, PowerW: 612, ClockMHz: 2100}
+	want := sample.GPUStat{Vendor: "amd", Index: 0, VRAMUsedMB: 10240, VRAMTotalMB: 32768, UtilPct: 87, MemUtilPct: 40, TempC: 71, PowerW: 612, ClockMHz: 2100}
 	if !reflect.DeepEqual(first, want) {
 		t.Errorf("GPU 0 = %+v, want %+v", first, want)
 	}
@@ -152,7 +152,7 @@ func TestParseAMDSMIMemory(t *testing.T) {
 	if len(rocm6.GPUs) != 1 {
 		t.Fatalf("got %d GPUs, want 1: %+v", len(rocm6.GPUs), rocm6.GPUs)
 	}
-	want6 := sample.GPUStat{Index: 0, VRAMUsedMB: 51200, VRAMTotalMB: 81920, UtilPct: 50, MemUtilPct: 10, TempC: 55, PowerW: 200, ClockMHz: 1800}
+	want6 := sample.GPUStat{Vendor: "amd", Index: 0, VRAMUsedMB: 51200, VRAMTotalMB: 81920, UtilPct: 50, MemUtilPct: 10, TempC: 55, PowerW: 200, ClockMHz: 1800}
 	if !reflect.DeepEqual(rocm6.GPUs[0], want6) {
 		t.Errorf("ROCm 6 GPU 0 = %+v, want %+v", rocm6.GPUs[0], want6)
 	}

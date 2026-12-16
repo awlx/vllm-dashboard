@@ -1309,7 +1309,14 @@ function gpuThrottleHTML(g) {
   return `<span class="throttle-badge" title="Throttled: ${esc(g.throttle.join(', '))}">throttled</span>`;
 }
 
-// The expandable detail row of one GPU: fan, PCIe link, and memory clock.
+// Display name of a GPU vendor. The GPU tools report "nvidia" and "amd".
+function gpuVendorLabel(vendor) {
+  if (vendor === 'nvidia') return 'NVIDIA';
+  if (vendor === 'amd') return 'AMD';
+  return vendor || '';
+}
+
+// The expandable detail row of one GPU: type, fan, PCIe link, and memory clock.
 // Values the GPU tool does not report show as n/a.
 function gpuDetailHTML(g) {
   const fan = g.fan_pct > 0 ? `${g.fan_pct.toFixed(0)} %` : 'n/a';
@@ -1321,7 +1328,9 @@ function gpuDetailHTML(g) {
     if (degraded) pcie = `<span class="warn">${pcie}</span>`;
   }
   const memClock = g.mem_clock_mhz > 0 ? `${g.mem_clock_mhz.toFixed(0)} MHz` : 'n/a';
+  const gpuType = g.vendor ? gpuVendorLabel(g.vendor) : 'n/a';
   return `<div class="gpu-detail-grid">
+    <span class="gpu-detail-item"><span class="k">Type</span>${gpuType}</span>
     <span class="gpu-detail-item"><span class="k">Fan</span>${fan}</span>
     <span class="gpu-detail-item"><span class="k">PCIe</span>${pcie}</span>
     <span class="gpu-detail-item"><span class="k">Memory clock</span>${memClock}</span>
@@ -1337,7 +1346,8 @@ function gpuTableHTML(gpus, models, scope) {
     return '<div class="gpu-empty">No GPU data</div>';
   }
   const rows = gpus.map(g => {
-    const name = g.name ? `<span class="gpu-sub">${esc(g.name)}</span>` : '';
+    const name = g.name ? `<span class="gpu-sub">${esc(g.name)}</span>`
+      : (g.vendor ? `<span class="gpu-sub">${esc(gpuVendorLabel(g.vendor))}</span>` : '');
     const key = `${scope}|${g.index}`;
     const expanded = gpuExpanded.has(key);
     const segments = gpuModelEntries(models, g.index).map(m => {

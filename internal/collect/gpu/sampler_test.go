@@ -22,15 +22,15 @@ func TestParseNvidiaSMI(t *testing.T) {
 			"one GPU",
 			"0, GPU-uuid-0, NVIDIA A100 80GB, 51200, 81920, 45, 61, 61, 250.5, 1980\n",
 			[4]float64{45, 61, 250.5, 1980},
-			[]sample.GPUStat{{Index: 0, UUID: "GPU-uuid-0", Name: "NVIDIA A100 80GB", VRAMUsedMB: 51200, VRAMTotalMB: 81920, UtilPct: 45, MemUtilPct: 61, TempC: 61, PowerW: 250.5, ClockMHz: 1980}},
+			[]sample.GPUStat{{Vendor: "nvidia", Index: 0, UUID: "GPU-uuid-0", Name: "NVIDIA A100 80GB", VRAMUsedMB: 51200, VRAMTotalMB: 81920, UtilPct: 45, MemUtilPct: 61, TempC: 61, PowerW: 250.5, ClockMHz: 1980}},
 		},
 		{
 			"two GPUs",
 			"0, GPU-uuid-0, GPU One, 1000, 8000, 40, 20, 60, 200, 1800\n1, GPU-uuid-1, GPU Two, 2000, 8000, 60, 40, 70, 300, 2000\n",
 			[4]float64{50, 65, 500, 1900},
 			[]sample.GPUStat{
-				{Index: 0, UUID: "GPU-uuid-0", Name: "GPU One", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800},
-				{Index: 1, UUID: "GPU-uuid-1", Name: "GPU Two", VRAMUsedMB: 2000, VRAMTotalMB: 8000, UtilPct: 60, MemUtilPct: 40, TempC: 70, PowerW: 300, ClockMHz: 2000},
+				{Vendor: "nvidia", Index: 0, UUID: "GPU-uuid-0", Name: "GPU One", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800},
+				{Vendor: "nvidia", Index: 1, UUID: "GPU-uuid-1", Name: "GPU Two", VRAMUsedMB: 2000, VRAMTotalMB: 8000, UtilPct: 60, MemUtilPct: 40, TempC: 70, PowerW: 300, ClockMHz: 2000},
 			},
 		},
 		{
@@ -38,27 +38,27 @@ func TestParseNvidiaSMI(t *testing.T) {
 			"0, GPU-uuid-0, GPU, [N/A], [N/A], 40, 60, [N/A], 300, 1800\n1, GPU-uuid-1, GPU, 2000, 8000, [N/A], 70, 300, [N/A], 1800\n",
 			[4]float64{40, 300, 300, 1800},
 			[]sample.GPUStat{
-				{Index: 0, UUID: "GPU-uuid-0", Name: "GPU", UtilPct: 40, MemUtilPct: 60, PowerW: 300, ClockMHz: 1800},
-				{Index: 1, UUID: "GPU-uuid-1", Name: "GPU", VRAMUsedMB: 2000, VRAMTotalMB: 8000, MemUtilPct: 70, TempC: 300, ClockMHz: 1800},
+				{Vendor: "nvidia", Index: 0, UUID: "GPU-uuid-0", Name: "GPU", UtilPct: 40, MemUtilPct: 60, PowerW: 300, ClockMHz: 1800},
+				{Vendor: "nvidia", Index: 1, UUID: "GPU-uuid-1", Name: "GPU", VRAMUsedMB: 2000, VRAMTotalMB: 8000, MemUtilPct: 70, TempC: 300, ClockMHz: 1800},
 			},
 		},
 		{
 			"quoted name with comma",
 			"0, GPU-uuid-0, \"GPU One, 80GB\", 1000, 8000, 40, 20, 60, 200, 1800\n",
 			[4]float64{40, 60, 200, 1800},
-			[]sample.GPUStat{{Index: 0, UUID: "GPU-uuid-0", Name: "GPU One, 80GB", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800}},
+			[]sample.GPUStat{{Vendor: "nvidia", Index: 0, UUID: "GPU-uuid-0", Name: "GPU One, 80GB", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800}},
 		},
 		{
 			"all fields quoted",
 			"\"0\", \"GPU-uuid-0\", \"GPU One\", \"1000\", \"8000\", \"40\", \"20\", \"60\", \"200\", \"1800\"\n",
 			[4]float64{40, 60, 200, 1800},
-			[]sample.GPUStat{{Index: 0, UUID: "GPU-uuid-0", Name: "GPU One", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800}},
+			[]sample.GPUStat{{Vendor: "nvidia", Index: 0, UUID: "GPU-uuid-0", Name: "GPU One", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800}},
 		},
 		{
 			"diagnostics and throttle",
 			"0, GPU-uuid-0, GPU, 1000, 8000, 40, 20, 60, 200, 1800, 350, 1593, 42, 5, 5, 16, 16, Active, Not Active, Not Active, Not Active, Active\n",
 			[4]float64{40, 60, 200, 1800},
-			[]sample.GPUStat{{Index: 0, UUID: "GPU-uuid-0", Name: "GPU", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800,
+			[]sample.GPUStat{{Vendor: "nvidia", Index: 0, UUID: "GPU-uuid-0", Name: "GPU", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800,
 				PowerLimitW: 350, MemClockMHz: 1593, FanPct: 42, PCIEGenCur: 5, PCIEGenMax: 5, PCIELaneCur: 16, PCIELaneMax: 16,
 				Throttle: []string{"SW Power Cap", "HW Power Brake"}}},
 		},
@@ -66,15 +66,15 @@ func TestParseNvidiaSMI(t *testing.T) {
 			"diagnostics unavailable",
 			"0, GPU-uuid-0, GPU, 1000, 8000, 40, 20, 60, 200, 1800, [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], [N/A], Not Active, Not Active, Not Active, Not Active, Not Active\n",
 			[4]float64{40, 60, 200, 1800},
-			[]sample.GPUStat{{Index: 0, UUID: "GPU-uuid-0", Name: "GPU", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800}},
+			[]sample.GPUStat{{Vendor: "nvidia", Index: 0, UUID: "GPU-uuid-0", Name: "GPU", VRAMUsedMB: 1000, VRAMTotalMB: 8000, UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800}},
 		},
 		{
 			"no trailing newline",
 			"0, GPU-uuid-0, GPU, 100, 1000, 10, 50, 100, 1000, 1000\n1, GPU-uuid-1, GPU, 200, 1000, 30, 50, 100, 1000, 1200",
 			[4]float64{20, 100, 2000, 1100},
 			[]sample.GPUStat{
-				{Index: 0, UUID: "GPU-uuid-0", Name: "GPU", VRAMUsedMB: 100, VRAMTotalMB: 1000, UtilPct: 10, MemUtilPct: 50, TempC: 100, PowerW: 1000, ClockMHz: 1000},
-				{Index: 1, UUID: "GPU-uuid-1", Name: "GPU", VRAMUsedMB: 200, VRAMTotalMB: 1000, UtilPct: 30, MemUtilPct: 50, TempC: 100, PowerW: 1000, ClockMHz: 1200},
+				{Vendor: "nvidia", Index: 0, UUID: "GPU-uuid-0", Name: "GPU", VRAMUsedMB: 100, VRAMTotalMB: 1000, UtilPct: 10, MemUtilPct: 50, TempC: 100, PowerW: 1000, ClockMHz: 1000},
+				{Vendor: "nvidia", Index: 1, UUID: "GPU-uuid-1", Name: "GPU", VRAMUsedMB: 200, VRAMTotalMB: 1000, UtilPct: 30, MemUtilPct: 50, TempC: 100, PowerW: 1000, ClockMHz: 1200},
 			},
 		},
 		{"empty", "", [4]float64{0, 0, 0, 0}, nil},
@@ -110,7 +110,7 @@ func TestParseNvidiaSMIPartialDiagnostics(t *testing.T) {
 	nvidiaDiag.mask = []int8{0, -1, -1, 0, 0, 0, 0, -1, -1, -1, -1, -1}
 	defer func() { nvidiaDiag.mask = nil }()
 	reading := parseNvidiaSMI([]byte("0, GPU-uuid-0, GPU, 1000, 8000, 40, 20, 60, 200, 1800, 350, 5, 5, 16, 16\n"))
-	want := sample.GPUStat{Index: 0, UUID: "GPU-uuid-0", Name: "GPU", VRAMUsedMB: 1000, VRAMTotalMB: 8000,
+	want := sample.GPUStat{Vendor: "nvidia", Index: 0, UUID: "GPU-uuid-0", Name: "GPU", VRAMUsedMB: 1000, VRAMTotalMB: 8000,
 		UtilPct: 40, MemUtilPct: 20, TempC: 60, PowerW: 200, ClockMHz: 1800,
 		PowerLimitW: 350, PCIEGenCur: 5, PCIEGenMax: 5, PCIELaneCur: 16, PCIELaneMax: 16}
 	if len(reading.GPUs) != 1 || !reflect.DeepEqual(reading.GPUs[0], want) {
@@ -157,7 +157,7 @@ func TestParseComputeApps(t *testing.T) {
 
 func TestLatestReturnsZeroWhenStale(t *testing.T) {
 	s := NewSamplerFunc(time.Second, func() Reading {
-		return Reading{Util: 50, Temp: 60, Power: 300, Clock: 1900, GPUs: []sample.GPUStat{{Index: 0}}}
+		return Reading{Util: 50, Temp: 60, Power: 300, Clock: 1900, GPUs: []sample.GPUStat{{Vendor: "nvidia", Index: 0}}}
 	})
 	if r := s.Latest(time.Now()); r.Util != 0 {
 		t.Fatalf("util before first sample = %v, want 0", r.Util)

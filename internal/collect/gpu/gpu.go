@@ -242,8 +242,9 @@ func parseNvidiaSMI(out []byte) Reading {
 			continue
 		}
 		gpu := sample.GPUStat{
-			UUID: strings.TrimSpace(fields[nvidiaUUID]),
-			Name: strings.TrimSpace(fields[nvidiaName]),
+			UUID:   strings.TrimSpace(fields[nvidiaUUID]),
+			Name:   strings.TrimSpace(fields[nvidiaName]),
+			Vendor: "nvidia",
 		}
 		if index, err := strconv.Atoi(strings.TrimSpace(fields[nvidiaIndex])); err == nil {
 			gpu.Index = index
