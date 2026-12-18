@@ -63,6 +63,20 @@ func TestAttribute(t *testing.T) {
 	}
 }
 
+func TestAttributeRenamedServer(t *testing.T) {
+	root := t.TempDir()
+	writeProc(t, root, 100, []string{"tensorfold-native", "serve", "/model", "--name", "new", "--port", "8890"}, 1)
+	writeProc(t, root, 101, []string{"worker"}, 100)
+	models := []config.Model{{Key: "primary", Name: "old", Port: "8890", MetricsURL: "http://127.0.0.1:8890/metrics"}}
+	if got := AttributeAt(root, models, []int{101})[101]; got != "primary" {
+		t.Fatalf("renamed server worker: %q", got)
+	}
+	models = append(models, config.Model{Key: "second", Port: "8890"})
+	if got := AttributeAt(root, models, []int{100})[100]; got != OtherModel {
+		t.Fatalf("ambiguous port: %q", got)
+	}
+}
+
 func TestAttributeUnknownServer(t *testing.T) {
 	root := t.TempDir()
 	writeProc(t, root, 1, []string{"/sbin/init"}, 0)

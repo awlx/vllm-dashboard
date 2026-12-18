@@ -34,6 +34,7 @@ func Attribute(models []config.Model, pids []int) map[int]string {
 // process on a coinciding name.
 func AttributeAt(root string, models []config.Model, pids []int) map[int]string {
 	known := map[string]string{}
+	byPort := map[string]string{}
 	for _, model := range models {
 		if model.Key == "" || remoteMetrics(model) {
 			continue
@@ -42,10 +43,17 @@ func AttributeAt(root string, models []config.Model, pids []int) map[int]string 
 			known[model.Name] = model.Key
 		}
 		known[model.Key] = model.Key
+		if model.Port != "" {
+			if key, exists := byPort[model.Port]; exists && key != model.Key {
+				byPort[model.Port] = "" // Multiple local endpoints share this port.
+			} else {
+				byPort[model.Port] = model.Key
+			}
+		}
 	}
 	result := make(map[int]string, len(pids))
 	for _, pid := range pids {
-		if key := serverModelKey(root, pid, known); key != "" {
+		if key := serverModelKey(root, pid, known, byPort); key != "" {
 			result[pid] = key
 		} else {
 			result[pid] = OtherModel
@@ -58,7 +66,7 @@ func AttributeAt(root string, models []config.Model, pids []int) map[int]string 
 // inspects the command line of pid and walks up to
 // attributeAncestorDepth parents, so that engine workers are attributed to
 // their API server.
-func serverModelKey(root string, pid int, known map[string]string) string {
+func serverModelKey(root string, pid int, known, byPort map[string]string) string {
 	for depth := 0; depth < attributeAncestorDepth; depth++ {
 		args, err := readCmdlineAt(root, pid)
 		if err != nil {
@@ -66,9 +74,11 @@ func serverModelKey(root string, pid int, known map[string]string) string {
 		}
 		server, isServer := discovery.ParseCmdline(args)
 		if isServer {
-			// A server that matches no configured model is not owned by any
-			// model; its parents cannot be servers either.
-			return matchKnown(server, known)
+			if key := matchKnown(server, known); key != "" {
+				return key
+			}
+			// A model switch can change --name without changing the endpoint.
+			return byPort[server.Port]
 		}
 		parent := parentPIDAt(root, pid)
 		if parent <= 0 || parent == pid {

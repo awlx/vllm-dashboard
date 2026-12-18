@@ -19,6 +19,8 @@ the host. One Go binary monitors one node or a fleet of nodes.
   their engine utilization. In
   the single-model view the table shows only the GPUs that model uses.
   On GB10, Shared RAM shows host memory use, including CPU and GPU allocations.
+  If a server name changes, the collector can match it by a unique local port.
+  Model colours match the KV cache chart. Other memory is grey.
   A dash means the reading is unavailable. Power lines are dashed.
 - Host data from `/proc` and sysfs.
 - Automatic discovery of local vLLM and TensorFold servers.

@@ -1166,7 +1166,7 @@ function renderAllSet(set, sharedData, histories) {
   const series = (field, variant, label, axis) => models.map(model => ({
     id: `${model.key}:${field}`,
     data: model.samples.map(sample => sample[field]),
-    color: modelStyle(model.key)[variant],
+    color: variant === 'primary' ? modelColor(model.key) : modelStyle(model.key).secondary,
     label: `${model.name} · ${label}`,
     axis,
   }));
@@ -1458,9 +1458,17 @@ function visibleGPUs(last, model) {
 
 // Renders the GPU panel of the selected model: only the GPUs the model uses.
 // Without model attribution data all GPUs stay visible.
+function scopedAllocations(sample, nodeKey) {
+  return (sample.gpu_models || []).map(m => {
+    if (!m.model || m.model === 'other') return m;
+    const model = overviewData.find(item => item.node_key === nodeKey && localKeyOf(item.key) === m.model);
+    return model ? { ...m, model: model.key } : m;
+  });
+}
+
 function renderGPUs(last) {
   const gpus = last.gpus || [];
-  const models = last.gpu_models || [];
+  const models = scopedAllocations(last, overviewData.find(item => item.key === selectedModel)?.node_key);
   const visible = displayGPUs(last, visibleGPUs(last, selectedModel));
   const visibleModels = models.filter(m => visible.some(g => g.index === m.gpu));
   setHTML(document.getElementById('gpu_panel'), gpuTableHTML(visible, visibleModels, last.gpu_procs || [], selectedModel) + gpuLegendHTML([{gpus: visible, models: visibleModels}]));
@@ -1469,7 +1477,7 @@ function renderGPUs(last) {
 function renderGPUsFleet(nodes) {
   const entries = nodes.map(node => {
     const latest = node.latest || {};
-    return {gpus: displayGPUs(latest, latest.gpus || []), models: latest.gpu_models || [], procs: latest.gpu_procs || []};
+    return {gpus: displayGPUs(latest, latest.gpus || []), models: scopedAllocations(latest, node.node_key), procs: latest.gpu_procs || []};
   });
   const blocks = nodes.map((node, i) => {
     const throttled = entries[i].gpus.filter(g => g.throttle && g.throttle.length);
