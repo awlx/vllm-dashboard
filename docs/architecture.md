@@ -113,8 +113,8 @@ environment variables. `config.Load` makes the configuration in this sequence:
 A model in `node.models` needs `port` or `metrics_url`. The dashboard makes
 each value from the other: port `8000` gives
 `http://127.0.0.1:8000/metrics`. The model `key` comes from `name` or from the
-port (`port-8000`). The model name comes from `--served-model-name` or
-`/v1/models`.
+port (`port-8000`). Discovery uses `--served-model-name` first, then
+`--name` for TensorFold. Otherwise it checks `/v1/models`.
 
 `VLLM_DASHBOARD_NODES` addresses vLLM or TensorFold servers directly, for
 example `http://gpu0:8000,http://gpu1:8000`. Each URL must be
@@ -151,7 +151,7 @@ commands:
 - `python -m vllm.entrypoints.openai.api_server --model <model>`
 - A TensorFold server command (`tensorfold serve`, or a `tensorfold*` program or module with `server` in its name)
 
-Discovery reads `--port` (default `8000`), `--host`, `--served-model-name`, and
+Discovery reads `--port` (default `8000`), `--host`, the served name, and
 the model argument. Flags with `_` and `-` are the same. If a server has child
 processes with the same command, discovery uses the parent process. The
 systemd unit comes from the `0::` line (cgroup v2) or the `name=systemd` line
@@ -473,7 +473,7 @@ valid native TensorFold response.
 Other calls to the same server:
 
 - `GET <base>/v1/models` finds the served model name when the process command
-  line has no `--served-model-name`.
+  line has no served name.
 - For the TensorFold Python exporter, `GET <base>/health` (see above).
 
 `<base>` is `metrics_url` without the trailing `/metrics`.
