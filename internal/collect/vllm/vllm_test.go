@@ -43,7 +43,7 @@ func TestScrapeVLLMUsesTensorFoldLiveGenerationTokens(t *testing.T) {
 	}))
 	defer server.Close()
 
-	metrics, err := Scrape(server.URL + "/metrics")
+	metrics, _, err := Scrape(server.URL + "/metrics")
 	if err != nil || metrics["vllm:generation_tokens_total"] != 1250 {
 		t.Fatalf("live tokens not used: %v %v", metrics, err)
 	}
@@ -51,12 +51,12 @@ func TestScrapeVLLMUsesTensorFoldLiveGenerationTokens(t *testing.T) {
 		t.Fatalf("prefix cache derived without health counters: %v", metrics)
 	}
 	healthBody = `{"ok": true, "completion_tokens_total": 1250, "prompt_tokens_total": 4000, "cached_tokens_total": 3000}`
-	metrics, err = Scrape(server.URL + "/metrics")
+	metrics, _, err = Scrape(server.URL + "/metrics")
 	if err != nil || metrics["vllm:prefix_cache_queries_total"] != 4000 || metrics["vllm:prefix_cache_hits_total"] != 3000 {
 		t.Fatalf("prefix cache not derived from health: %v %v", metrics, err)
 	}
 	healthBody = `{"ok": true}`
-	if _, err := Scrape(server.URL + "/metrics"); err == nil {
+	if _, _, err := Scrape(server.URL + "/metrics"); err == nil {
 		t.Fatal("accepted TensorFold health without live counter")
 	}
 }
@@ -118,14 +118,14 @@ tensorfold:preemptions_total 1
 		"vllm:inter_token_latency_seconds_count":     3,
 		"vllm:num_preemptions_total":                 1,
 	}
-	metrics, err := Scrape(server.URL + "/metrics")
+	metrics, _, err := Scrape(server.URL + "/metrics")
 	if err != nil || !reflect.DeepEqual(metrics, want) || healthCalls != 0 {
 		t.Fatalf("native TensorFold metrics not normalized: %v %v health=%d", metrics, err, healthCalls)
 	}
 	body = strings.Replace(body, "generation_tokens_total 1000", "generation_tokens_total 1030", 1)
 	body = strings.Replace(body, `generation_tokens_running{slot="0"} 25`, `generation_tokens_running{slot="0"} 0`, 1)
 	body = strings.Replace(body, `generation_tokens_running{slot="1"} 5`, `generation_tokens_running{slot="1"} 0`, 1)
-	metrics, err = Scrape(server.URL + "/metrics")
+	metrics, _, err = Scrape(server.URL + "/metrics")
 	if err != nil || metrics["vllm:generation_tokens_total"] != 1030 {
 		t.Fatalf("finished stream double-counted: %v %v", metrics, err)
 	}
@@ -142,7 +142,7 @@ func TestScrapeVLLMRejectsInvalidNativeTensorFoldMetrics(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(body))
 		}))
-		_, err := Scrape(server.URL + "/metrics")
+		_, _, err := Scrape(server.URL + "/metrics")
 		server.Close()
 		if err == nil {
 			t.Fatalf("accepted invalid native TensorFold metrics %q", body)
@@ -161,7 +161,7 @@ func TestScrapeVLLMIgnoresHealthForVLLM(t *testing.T) {
 	}))
 	defer server.Close()
 
-	metrics, err := Scrape(server.URL + "/metrics")
+	metrics, _, err := Scrape(server.URL + "/metrics")
 	if err != nil || metrics["vllm:generation_tokens_total"] != 42 || healthCalls != 0 {
 		t.Fatalf("vLLM scrape changed: %v %v health=%d", metrics, err, healthCalls)
 	}
@@ -175,7 +175,7 @@ func TestScrapeVLLMRejectsErrorAndNonMetrics(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(body))
 		}))
-		_, err := Scrape(server.URL)
+		_, _, err := Scrape(server.URL)
 		server.Close()
 		if err == nil {
 			t.Fatalf("accepted invalid engine response %q", body)
@@ -195,7 +195,7 @@ func TestScrapeSkipsBucketsAndOtherSeries(t *testing.T) {
 		_, _ = io.WriteString(w, body)
 	}))
 	defer server.Close()
-	metrics, err := Scrape(server.URL)
+	metrics, _, err := Scrape(server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,5 +211,103 @@ func TestScrapeSkipsBucketsAndOtherSeries(t *testing.T) {
 		if metrics[name] != value {
 			t.Fatalf("%s = %v, want %v", name, metrics[name], value)
 		}
+	}
+}
+
+func TestScrapeVLLMReadsCacheConfigLabels(t *testing.T) {
+	// The info gauges carry the KV-cache configuration as labels; their
+	// value is always 1 and must not reach the numeric series. The escaped
+	// quote in model_name checks the label unquoting.
+	body := "# HELP vllm:cache_config_info Config info.\n" +
+		"# TYPE vllm:cache_config_info gauge\n" +
+		"vllm:cache_config_info{model_name=\"Qwen/Qwen3\\\"-27B\",kv_cache_size_tokens=\"1478492\",num_gpu_blocks=\"1128\",block_size=\"1600\",gpu_memory_utilization=\"None\",cache_dtype=\"fp8\"} 1.0\n" +
+		"vllm:kv_offload_config_info{cpu_kv_cache_size_bytes=\"68719476736\"} 1.0\n" +
+		"vllm:num_requests_running 2\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	defer server.Close()
+
+	metrics, cache, err := Scrape(server.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(metrics) != 1 || metrics["vllm:num_requests_running"] != 2 {
+		t.Fatalf("info gauges leaked into the numeric series: %v", metrics)
+	}
+	if cache.KVCacheTokens != 1478492 || cache.NumGPUBlocks != 1128 || cache.BlockSize != 1600 {
+		t.Fatalf("cache tokens not read: %+v", cache)
+	}
+	if cache.CacheDtype != "fp8" {
+		t.Fatalf("cache dtype = %q, want fp8", cache.CacheDtype)
+	}
+	if cache.MemUtilFrac != 0 {
+		t.Fatalf("gpu_memory_utilization=None read as %v, want 0", cache.MemUtilFrac)
+	}
+	if cache.OffloadGB != 64 {
+		t.Fatalf("offload = %v GiB, want 64", cache.OffloadGB)
+	}
+}
+
+func TestScrapeVLLMCacheConfigFallbacks(t *testing.T) {
+	for _, testcase := range []struct {
+		name        string
+		body        string
+		wantTokens  float64
+		wantMemFrac float64
+		wantOffload float64
+	}{
+		{
+			// Older vLLM versions export no kv_cache_size_tokens label; the
+			// block count times the block size is the capacity.
+			name:        "blocks times block size",
+			body:        "vllm:cache_config_info{num_gpu_blocks=\"2183\",block_size=\"2176\"} 1\nvllm:num_requests_running 0\n",
+			wantTokens:  2183 * 2176,
+			wantMemFrac: 0,
+			wantOffload: 0,
+		},
+		{
+			name:        "memory budget and offload size labels",
+			body:        "vllm:cache_config_info{kv_cache_size_tokens=\"1000000\",gpu_memory_utilization=\"0.75\",kv_offloading_size=\"128.0\"} 1\nvllm:num_requests_running 0\n",
+			wantTokens:  1000000,
+			wantMemFrac: 0.75,
+			wantOffload: 128,
+		},
+		{
+			// A budget above 100 % is a misconfiguration, not a fraction.
+			name:        "implausible budget ignored",
+			body:        "vllm:cache_config_info{kv_cache_size_tokens=\"1000000\",gpu_memory_utilization=\"1.5\"} 1\nvllm:num_requests_running 0\n",
+			wantTokens:  1000000,
+			wantMemFrac: 0,
+			wantOffload: 0,
+		},
+	} {
+		t.Run(testcase.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, testcase.body)
+			}))
+			defer server.Close()
+			_, cache, err := Scrape(server.URL + "/metrics")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cache.KVCacheTokens != testcase.wantTokens || cache.MemUtilFrac != testcase.wantMemFrac || cache.OffloadGB != testcase.wantOffload {
+				t.Fatalf("cache = %+v, want tokens=%v frac=%v offload=%v", cache, testcase.wantTokens, testcase.wantMemFrac, testcase.wantOffload)
+			}
+		})
+	}
+}
+
+func TestScrapeVLLMWithoutCacheConfigStaysEmpty(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "vllm:num_requests_running 1\n")
+	}))
+	defer server.Close()
+	_, cache, err := Scrape(server.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cache != (CacheConfig{}) {
+		t.Fatalf("cache config not empty: %+v", cache)
 	}
 }

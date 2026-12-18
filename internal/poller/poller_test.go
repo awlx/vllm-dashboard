@@ -12,6 +12,7 @@ import (
 
 	"github.com/awlx/vllm-dashboard/internal/collect/gpu"
 	"github.com/awlx/vllm-dashboard/internal/collect/process"
+	"github.com/awlx/vllm-dashboard/internal/collect/vllm"
 	"github.com/awlx/vllm-dashboard/internal/config"
 	"github.com/awlx/vllm-dashboard/internal/sample"
 	"github.com/awlx/vllm-dashboard/internal/store"
@@ -21,8 +22,8 @@ func TestRecordScrapeComputesRatesAndKeepsCountersOnError(t *testing.T) {
 	model := config.Model{Key: "model-a", Name: "Model A"}
 	st := store.New(config.Config{})
 	state := &store.ModelState{}
-	record := func(identity sample.ServerInfo, metrics map[string]float64, err error) {
-		s, at := recordScrape(state, model, identity, sample.Sample{}, metrics, err, time.Now())
+	record := func(identity sample.ServerInfo, metrics map[string]float64, cache vllm.CacheConfig, err error) {
+		s, at := recordScrape(state, model, identity, sample.Sample{}, metrics, cache, err, time.Now())
 		st.Append(state, s, at)
 	}
 	first := map[string]float64{
@@ -30,7 +31,7 @@ func TestRecordScrapeComputesRatesAndKeepsCountersOnError(t *testing.T) {
 		"vllm:time_to_first_token_seconds_sum":   1,
 		"vllm:time_to_first_token_seconds_count": 2,
 	}
-	record(sample.ServerInfo{}, first, nil)
+	record(sample.ServerInfo{}, first, vllm.CacheConfig{}, nil)
 	state.LastScrape = state.LastScrape.Add(-time.Second)
 
 	second := map[string]float64{
@@ -38,16 +39,24 @@ func TestRecordScrapeComputesRatesAndKeepsCountersOnError(t *testing.T) {
 		"vllm:time_to_first_token_seconds_sum":   2,
 		"vllm:time_to_first_token_seconds_count": 4,
 	}
-	record(sample.ServerInfo{ServedModelName: "served"}, second, nil)
+	record(sample.ServerInfo{ServedModelName: "served"}, second, vllm.CacheConfig{
+		KVCacheTokens: 1478492, CacheDtype: "fp8", MemUtilFrac: 0.75, OffloadGB: 64,
+	}, nil)
 	latest := state.History[len(state.History)-1]
 	if latest.GenTokPerSec < 150 || latest.GenTokPerSec > 200 || latest.TTFTMs != 500 || state.ModelName != "served" {
 		t.Fatalf("unexpected sample: gen=%v ttft=%v name=%q", latest.GenTokPerSec, latest.TTFTMs, state.ModelName)
 	}
+	if latest.KVCacheTokens != 1478492 || latest.KVCacheDtype != "fp8" || latest.GPUMemBudget != 0.75 || latest.KVCacheOffloadGB != 64 {
+		t.Fatalf("cache config not recorded: %+v", latest)
+	}
 
-	record(sample.ServerInfo{}, nil, errors.New("down"))
+	record(sample.ServerInfo{}, nil, vllm.CacheConfig{}, errors.New("down"))
 	failed := state.History[len(state.History)-1]
 	if state.LastPollSuccess || failed.GenTokensCum != 300 || len(state.History) != 3 || len(state.LongHistory) != 1 {
 		t.Fatalf("unexpected state after error: %+v", state)
+	}
+	if failed.KVCacheTokens != 0 || failed.KVCacheDtype != "" {
+		t.Fatalf("failed scrape kept a stale cache config: %+v", failed)
 	}
 }
 

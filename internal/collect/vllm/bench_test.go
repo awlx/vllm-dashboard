@@ -51,7 +51,7 @@ func BenchmarkScrape(b *testing.B) {
 	server := newMockServer(b)
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := Scrape(server.URL + "/metrics"); err != nil {
+		if _, _, err := Scrape(server.URL + "/metrics"); err != nil {
 			b.Fatal(err)
 		}
 	}

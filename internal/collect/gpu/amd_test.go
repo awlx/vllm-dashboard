@@ -2,6 +2,7 @@ package gpu
 
 import (
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/awlx/vllm-dashboard/internal/sample"
@@ -138,8 +139,8 @@ func TestParseAMDSMIMemory(t *testing.T) {
 		t.Fatalf("got %d GPUs, want 2: %+v", len(reading.GPUs), reading.GPUs)
 	}
 	first := reading.GPUs[0]
-	want := sample.GPUStat{Index: 0, VRAMUsedMB: 10240, VRAMTotalMB: 32768, UtilPct: 87, MemUtilPct: 40, TempC: 71, PowerW: 612, ClockMHz: 2100}
-	if first != want {
+	want := sample.GPUStat{Vendor: "amd", Index: 0, VRAMUsedMB: 10240, VRAMTotalMB: 32768, UtilPct: 87, MemUtilPct: 40, TempC: 71, PowerW: 612, ClockMHz: 2100}
+	if !reflect.DeepEqual(first, want) {
 		t.Errorf("GPU 0 = %+v, want %+v", first, want)
 	}
 	second := reading.GPUs[1]
@@ -151,8 +152,107 @@ func TestParseAMDSMIMemory(t *testing.T) {
 	if len(rocm6.GPUs) != 1 {
 		t.Fatalf("got %d GPUs, want 1: %+v", len(rocm6.GPUs), rocm6.GPUs)
 	}
-	want6 := sample.GPUStat{Index: 0, VRAMUsedMB: 51200, VRAMTotalMB: 81920, UtilPct: 50, MemUtilPct: 10, TempC: 55, PowerW: 200, ClockMHz: 1800}
-	if rocm6.GPUs[0] != want6 {
+	want6 := sample.GPUStat{Vendor: "amd", Index: 0, VRAMUsedMB: 51200, VRAMTotalMB: 81920, UtilPct: 50, MemUtilPct: 10, TempC: 55, PowerW: 200, ClockMHz: 1800}
+	if !reflect.DeepEqual(rocm6.GPUs[0], want6) {
 		t.Errorf("ROCm 6 GPU 0 = %+v, want %+v", rocm6.GPUs[0], want6)
+	}
+}
+
+// amd-smi metric carries no power limit on any release: the ROCm 6.0
+// fixture lists one under power.power_limit, and the parser ignores it.
+// The throttle state arrives under power.throttle_status as "THROTTLED",
+// "UNTHROTTLED", or "N/A" and has no per-reason breakdown, only the flag.
+func TestParseAMDThrottle(t *testing.T) {
+	throttled := parseAMDSMIMetrics([]byte(`[{"gpu": 0, "power": {"throttle_status": "THROTTLED"}}]`))
+	if len(throttled.GPUs) != 1 {
+		t.Fatalf("got %d GPUs, want 1: %+v", len(throttled.GPUs), throttled.GPUs)
+	}
+	if got := throttled.GPUs[0].Throttle; len(got) != 1 || got[0] != "Throttled" {
+		t.Errorf("Throttle = %v, want [Throttled]", got)
+	}
+
+	// Any state other than UNTHROTTLED and N/A counts as throttling, so a
+	// release that spells the state differently still raises the flag.
+	legacy := parseAMDSMIMetrics([]byte(`[{"gpu": 0, "power": {"throttle_status": "THROTTLING"}}]`))
+	if len(legacy.GPUs) != 1 {
+		t.Fatalf("got %d GPUs, want 1: %+v", len(legacy.GPUs), legacy.GPUs)
+	}
+	if got := legacy.GPUs[0].Throttle; len(got) != 1 || got[0] != "Throttled" {
+		t.Errorf("Throttle = %v, want [Throttled]", got)
+	}
+
+	// The ROCm 6.0 fixture carries a power_limit key that no amd-smi
+	// release emits; the metric parser must leave the field empty.
+	rocm60 := parseAMDSMIMetrics([]byte(amdSMIROCm60Array))
+	if got := rocm60.GPUs[0].PowerLimitW; got != 0 {
+		t.Errorf("PowerLimitW = %v, want 0 from the metric query", got)
+	}
+
+	// The ROCm 7 fixture carries "UNTHROTTLED" and "N/A" throttle states,
+	// which must not raise a throttle.
+	rocm7 := parseAMDSMIMetrics([]byte(amdSMIROCm7MultiGPU))
+	if len(rocm7.GPUs) != 2 {
+		t.Fatalf("got %d GPUs, want 2: %+v", len(rocm7.GPUs), rocm7.GPUs)
+	}
+	for _, stat := range rocm7.GPUs {
+		if len(stat.Throttle) != 0 {
+			t.Errorf("GPU %d Throttle = %v, want empty", stat.Index, stat.Throttle)
+		}
+	}
+}
+
+// The power limit comes from `amd-smi static --limit`: nested under the
+// power sensor on ROCm 7.1 and newer, flat on ROCm 6.x and 7.0. The
+// configured cap (socket) wins over the hardware maximum.
+func TestParseAMDPowerLimits(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want map[int]float64
+	}{
+		{
+			"ROCm 7.1+ nested layout, configured cap over maximum",
+			`{"gpu_data": [{"gpu": 0, "limit": {"ppt0": {"max_power_limit": {"value": 350, "unit": "W"}, "min_power_limit": {"value": 150, "unit": "W"}, "socket_power_limit": {"value": 285, "unit": "W"}}, "ppt1": {"max_power_limit": "N/A", "min_power_limit": "N/A", "socket_power_limit": "N/A"}}}]}`,
+			map[int]float64{0: 285},
+		},
+		{
+			"ROCm 6.x and 7.0 flat layout",
+			`[{"gpu": 1, "limit": {"max_power": {"value": 300, "unit": "W"}, "min_power": {"value": 100, "unit": "W"}, "socket_power": {"value": 275, "unit": "W"}}}]`,
+			map[int]float64{1: 275},
+		},
+		{
+			"unreadable cap falls back to the maximum",
+			`{"gpu_data": [{"gpu": 0, "limit": {"ppt0": {"max_power_limit": {"value": 400, "unit": "W"}, "socket_power_limit": "N/A"}}}]}`,
+			map[int]float64{0: 400},
+		},
+		{
+			"entry without gpu key falls back to its position",
+			`[{"limit": {"socket_power": {"value": 220, "unit": "W"}}}]`,
+			map[int]float64{0: 220},
+		},
+		{
+			"GPUs without a readable limit stay out",
+			`{"gpu_data": [{"gpu": 0, "limit": {"ppt0": {"max_power_limit": "N/A", "socket_power_limit": "N/A"}}}]}`,
+			map[int]float64{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseAMDPowerLimits([]byte(tc.in))
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("limits = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestApplyAMDPowerLimits(t *testing.T) {
+	reading := parseAMDSMIMetrics([]byte(amdSMIROCm7MultiGPU))
+	applyAMDPowerLimits(&reading, map[int]float64{0: 285})
+	if got := reading.GPUs[0].PowerLimitW; got != 285 {
+		t.Errorf("GPU 0 PowerLimitW = %v, want 285", got)
+	}
+	if got := reading.GPUs[1].PowerLimitW; got != 0 {
+		t.Errorf("GPU 1 PowerLimitW = %v, want 0 without a static entry", got)
 	}
 }

@@ -104,6 +104,7 @@
   .status-dot.online { background: var(--good); box-shadow: 0 0 7px var(--good); }
   .model-stat .k { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
   .model-stat .v { margin-top: 5px; font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .model-stat .cap { margin-top: 3px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -305,6 +306,35 @@
   }
   .gpu-table .gpu-id { font-weight: 650; }
   .gpu-table .gpu-sub { color: var(--muted); font-size: 11px; font-weight: 400; margin-left: 7px; }
+  .gpu-table .gpu-row { cursor: pointer; }
+  .gpu-table .gpu-caret {
+    display: inline-block;
+    margin-right: 7px;
+    color: var(--muted);
+    font-size: 10px;
+    transition: transform .15s;
+  }
+  .gpu-table .gpu-row.expanded .gpu-caret { transform: rotate(90deg); }
+  .throttle-badge, .throttle-chip {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(251, 191, 36, 0.12);
+    border: 1px solid rgba(251, 191, 36, 0.4);
+    color: var(--warn);
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    vertical-align: middle;
+  }
+  .gpu-table .gpu-detail td { background: rgba(255, 255, 255, 0.02); padding: 8px 12px 10px 31px; }
+  .gpu-detail-grid { display: flex; flex-wrap: wrap; gap: 6px 26px; }
+  .gpu-detail-procs { margin-top: 8px; }
+  .gpu-detail-item { font-size: 12px; font-variant-numeric: tabular-nums; }
+  .gpu-detail-item .k { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; margin-right: 7px; }
+  .gpu-detail-item .warn { color: var(--warn); }
   .gpu-node + .gpu-node { margin-top: 14px; }
   .gpu-node-title {
     font-size: 11px;
@@ -399,7 +429,7 @@
     <div class="card" data-host-metric><div class="label">GPU Temp</div><div class="value" id="gpu_temp">–<span class="unit">°C</span></div></div>
     <div class="card" data-host-metric><div class="label">GPU Power</div><div class="value" id="gpu_power">–<span class="unit">W</span></div></div>
     <div class="card" data-host-metric><div class="label">GPU Memory</div><div class="value" id="gpu_mem">–<span class="unit">%</span></div><div class="sub-value" id="gpu_mem_gb"></div></div>
-    <div class="card"><div class="label">KV Cache Usage</div><div class="value" id="kv_cache">–<span class="unit">%</span></div></div>
+    <div class="card"><div class="label">KV Cache Usage</div><div class="value" id="kv_cache">–<span class="unit">%</span></div><div class="sub-value" id="kv_cache_sub"></div></div>
     <div class="card"><div class="label">Running Requests</div><div class="value" id="running">–</div></div>
     <div class="card"><div class="label">Waiting Requests</div><div class="value" id="waiting">–</div></div>
     <div class="card"><div class="label">Prompt Throughput</div><div class="value" id="prompt_tps">–<span class="unit">tok/s</span></div></div>
@@ -817,10 +847,16 @@ class LineChart {
       ctx.strokeStyle = s.color;
       ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
+      // Gaps in the data (a GPU that misses a sample) break the line
+      // instead of dropping it to zero.
+      let open = false;
       s.data.forEach((v, i) => {
+        if (!Number.isFinite(v)) { open = false; return; }
         const x = plotLeft + (i / (s.data.length - 1)) * plotWidth;
         const y = yOf(s, v);
-        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        if (open) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+        open = true;
       });
       ctx.stroke();
 
@@ -1003,18 +1039,57 @@ function logError(e) {
   if (e.name !== 'AbortError') console.error(e);
 }
 
+// Stable colors for the per-GPU chart lines, cycled when there are more
+// GPUs than colors.
+const gpuPalette = ['#22d3ee', '#34d399', '#fb923c', '#f472b6', '#a78bfa', '#fbbf24', '#60a5fa', '#4ade80'];
+
+// One series per GPU of the host. Every sample carries a gpus array with
+// the per-GPU numbers; field picks the number to plot, e.g. "util_pct".
+// opts.prefix labels the host, opts.suffix names the metric, opts.axis
+// places the line on the right axis. Returns an empty list when the
+// samples carry no per-GPU data.
+function perGpuSeries(samples, field, opts = {}) {
+  const prefix = opts.prefix || 'GPU';
+  const suffix = opts.suffix || '';
+  const indexes = [...new Set(samples.flatMap(sample => (sample.gpus || []).map(gpu => gpu.index)))].sort((a, b) => a - b);
+  return indexes.map((index, i) => ({
+    id: `gpu:${field}:${prefix}:${index}`,
+    data: samples.map(sample => {
+      const gpu = (sample.gpus || []).find(entry => entry.index === index);
+      return gpu ? gpu[field] : null;
+    }),
+    color: gpuPalette[i % gpuPalette.length],
+    label: `${prefix} ${index}${suffix}`,
+    axis: opts.axis,
+  }));
+}
+
 function renderSet(set, data) {
   if (!data || !data.length) return;
   const times = data.map(d => d.t);
 
+  // One line per GPU instead of the fleet average, so a single card at
+  // 100 % does not show up as 50 % on a two-GPU host. Falls back to the
+  // average when the samples carry no per-GPU data.
+  const gpuUtil = perGpuSeries(data, 'util_pct', { prefix: 'GPU' });
   set.gpu.update(
-    [{ data: data.map(d => d.gpu_util_pct), color: '#22d3ee', fill: true, label: 'GPU util' }],
+    gpuUtil.length
+      ? gpuUtil
+      : [{ data: data.map(d => d.gpu_util_pct), color: '#22d3ee', fill: true, label: 'GPU util' }],
     times, { fixedMax: 100, unit: '%' });
 
-  set.gpuThermal.update([
-    { data: data.map(d => d.gpu_temp_c), color: '#fb923c', label: 'temperature' },
-    { data: data.map(d => d.gpu_power_w), color: '#fbbf24', label: 'power', axis: 'right' },
-  ], times, { minMax: 80, unit: '°C', rightMinMax: 100, rightUnit: ' W' });
+  const gpuThermal = [
+    ...perGpuSeries(data, 'temp_c', { prefix: 'GPU', suffix: ' · temperature' }),
+    ...perGpuSeries(data, 'power_w', { prefix: 'GPU', suffix: ' · power', axis: 'right' }),
+  ];
+  set.gpuThermal.update(
+    gpuThermal.length
+      ? gpuThermal
+      : [
+          { data: data.map(d => d.gpu_temp_c), color: '#fb923c', label: 'temperature' },
+          { data: data.map(d => d.gpu_power_w), color: '#fbbf24', label: 'power', axis: 'right' },
+        ],
+    times, { minMax: 80, unit: '°C', rightMinMax: 100, rightUnit: ' W' });
 
   set.kv.update(
     [{ data: data.map(d => d.kv_cache_pct), color: '#a78bfa', fill: true, label: 'KV cache' }],
@@ -1044,8 +1119,11 @@ function renderSet(set, data) {
     { data: data.map(d => d.mem_used_pct), color: '#c084fc', label: 'mem' }
   ], times, { fixedMax: 100, unit: '%' });
 
+  const gpuClocks = perGpuSeries(data, 'clock_mhz', { prefix: 'GPU' });
   set.clocks.update([
-    { data: data.map(d => d.gpu_clock_mhz), color: '#22d3ee', label: 'GPU clock' },
+    ...(gpuClocks.length
+      ? gpuClocks
+      : [{ data: data.map(d => d.gpu_clock_mhz), color: '#22d3ee', label: 'GPU clock' }]),
     { data: data.map(d => d.cpu_clock_mhz), color: '#fbbf24', label: 'CPU avg clock' },
   ], times, { minMax: 1000, unit: ' MHz' });
 
@@ -1095,14 +1173,27 @@ function renderAllSet(set, sharedData, histories) {
     axis,
   }));
 
+  // One line per GPU of each node, prefixed with the node name. Falls back
+  // to the per-node average when no sample carries per-GPU data.
+  const gpuUtil = nodes.flatMap(node => perGpuSeries(node.samples, 'util_pct', { prefix: `${node.name} · GPU` }));
   set.gpu.update(
-    nodeSeries('gpu_util_pct', 'primary', 'GPU util'),
+    gpuUtil.length
+      ? gpuUtil
+      : nodeSeries('gpu_util_pct', 'primary', 'GPU util'),
     times, { fixedMax: 100, unit: '%' });
 
-  set.gpuThermal.update([
-    ...nodeSeries('gpu_temp_c', 'primary', 'temperature'),
-    ...nodeSeries('gpu_power_w', 'secondary', 'power', 'right'),
-  ], times, { minMax: 80, unit: '°C', rightMinMax: 100, rightUnit: ' W' });
+  const gpuThermal = nodes.flatMap(node => [
+    ...perGpuSeries(node.samples, 'temp_c', { prefix: `${node.name} · GPU`, suffix: ' · temperature' }),
+    ...perGpuSeries(node.samples, 'power_w', { prefix: `${node.name} · GPU`, suffix: ' · power', axis: 'right' }),
+  ]);
+  set.gpuThermal.update(
+    gpuThermal.length
+      ? gpuThermal
+      : [
+          ...nodeSeries('gpu_temp_c', 'primary', 'temperature'),
+          ...nodeSeries('gpu_power_w', 'secondary', 'power', 'right'),
+        ],
+    times, { minMax: 80, unit: '°C', rightMinMax: 100, rightUnit: ' W' });
 
   set.kv.update(
     series('kv_cache_pct', 'primary', 'KV cache'),
@@ -1132,8 +1223,11 @@ function renderAllSet(set, sharedData, histories) {
     ...nodeSeries('mem_used_pct', 'secondary', 'memory'),
   ], times, { fixedMax: 100, unit: '%' });
 
+  const gpuClocks = nodes.flatMap(node => perGpuSeries(node.samples, 'clock_mhz', { prefix: `${node.name} · GPU` }));
   set.clocks.update([
-    ...nodeSeries('gpu_clock_mhz', 'primary', 'GPU clock'),
+    ...(gpuClocks.length
+      ? gpuClocks
+      : nodeSeries('gpu_clock_mhz', 'primary', 'GPU clock')),
     ...nodeSeries('cpu_clock_mhz', 'secondary', 'CPU avg clock'),
   ], times, { minMax: 1000, unit: ' MHz' });
 
@@ -1205,27 +1299,100 @@ function gpuModelEntries(models, index) {
   return entries;
 }
 
+// Expansion state of the GPU detail rows. It survives the re-renders of the
+// refresh loop. Keys are "<scope>|<gpu index>", the scope is the selected
+// model view or the fleet node name.
+const gpuExpanded = new Set();
+
+// The throttle badge of one GPU. Only active reasons show up; GPU idle never
+// reaches this list.
+function gpuThrottleHTML(g) {
+  if (!g.throttle || !g.throttle.length) return '';
+  return `<span class="throttle-badge" title="Throttled: ${esc(g.throttle.join(', '))}">throttled</span>`;
+}
+
+// Display name of a GPU vendor. The GPU tools report "nvidia" and "amd".
+function gpuVendorLabel(vendor) {
+  if (vendor === 'nvidia') return 'NVIDIA';
+  if (vendor === 'amd') return 'AMD';
+  return vendor || '';
+}
+
+// The processes of one GPU: VRAM and, on NVIDIA hosts, the engine
+// utilization pmon reports. A GPU tool without process data shows nothing.
+function gpuProcHTML(procs) {
+  if (!procs || !procs.length) return '';
+  const items = procs.map(p => {
+    let util = '';
+    if (p.sm_pct != null) {
+      util = ` · SM ${p.sm_pct.toFixed(0)} %`;
+      if (p.enc_pct != null) util += ` · enc ${p.enc_pct.toFixed(0)} %`;
+      if (p.dec_pct != null) util += ` · dec ${p.dec_pct.toFixed(0)} %`;
+    }
+    return `<span class="gpu-detail-item"><span class="k">#${p.pid}</span>${esc(p.name || 'unknown')} · ${(p.mb / 1024).toFixed(1)} GB${util}</span>`;
+  }).join('');
+  return `<div class="gpu-detail-grid gpu-detail-procs">
+    <span class="gpu-detail-item"><span class="k">Processes</span></span>${items}
+  </div>`;
+}
+
+// The expandable detail row of one GPU: type, fan, PCIe link, memory clock,
+// the active throttle reasons, and the processes on it. Values the GPU tool
+// does not report show as n/a. The throttle reasons repeat here as text so
+// they are readable on touch devices, where the badge tooltip is not.
+function gpuDetailHTML(g, procs) {
+  const fan = g.fan_pct > 0 ? `${g.fan_pct.toFixed(0)} %` : 'n/a';
+  let pcie = 'n/a';
+  if (g.pcie_gen_max > 0 || g.pcie_lane_max > 0) {
+    pcie = `Gen ${g.pcie_gen_cur}/${g.pcie_gen_max} · ×${g.pcie_lane_cur}/${g.pcie_lane_max}`;
+    const degraded = (g.pcie_gen_max > 0 && g.pcie_gen_cur < g.pcie_gen_max) ||
+      (g.pcie_lane_max > 0 && g.pcie_lane_cur < g.pcie_lane_max);
+    if (degraded) pcie = `<span class="warn">${pcie}</span>`;
+  }
+  const memClock = g.mem_clock_mhz > 0 ? `${g.mem_clock_mhz.toFixed(0)} MHz` : 'n/a';
+  const gpuType = g.vendor ? gpuVendorLabel(g.vendor) : 'n/a';
+  const throttle = g.throttle && g.throttle.length
+    ? `<span class="gpu-detail-item"><span class="k">Reason</span><span class="warn">${esc(g.throttle.join(', '))}</span></span>`
+    : '';
+  return `<div class="gpu-detail-grid">
+    <span class="gpu-detail-item"><span class="k">Type</span>${gpuType}</span>
+    <span class="gpu-detail-item"><span class="k">Fan</span>${fan}</span>
+    <span class="gpu-detail-item"><span class="k">PCIe</span>${pcie}</span>
+    <span class="gpu-detail-item"><span class="k">Memory clock</span>${memClock}</span>
+    ${throttle}
+  </div>${gpuProcHTML((procs || []).filter(p => p.gpu === g.index))}`;
+}
+
 // Builds the per-GPU hardware table: VRAM split by model, memory busy,
-// utilization, temperature, power, and clock.
-function gpuTableHTML(gpus, models) {
+// utilization, temperature, power against the power limit, and clock. The
+// scope keys the detail-row expansion state and separates the tables of the
+// model view from the fleet view.
+function gpuTableHTML(gpus, models, procs, scope) {
   if (!gpus || !gpus.length) {
     return '<div class="gpu-empty">No GPU data</div>';
   }
   const rows = gpus.map(g => {
-    const name = g.name ? `<span class="gpu-sub">${esc(g.name)}</span>` : '';
+    const name = g.name ? `<span class="gpu-sub">${esc(g.name)}</span>`
+      : (g.vendor ? `<span class="gpu-sub">${esc(gpuVendorLabel(g.vendor))}</span>` : '');
+    const key = `${scope}|${g.index}`;
+    const expanded = gpuExpanded.has(key);
     const segments = gpuModelEntries(models, g.index).map(m => {
       const width = g.vram_total_mb > 0 ? (m.mb / g.vram_total_mb) * 100 : 0;
       return `<span class="vram-seg" style="width:${Math.min(100, Math.max(0, width)).toFixed(2)}%;background:${modelColor(m.model)}" title="${esc(modelName(m.model))}: ${(m.mb / 1024).toFixed(1)} GB"></span>`;
     }).join('');
-    return `<tr>
-      <td class="gpu-id">GPU ${g.index}${name}</td>
+    const power = g.power_limit_w > 0
+      ? `${g.power_w.toFixed(1)} / ${g.power_limit_w.toFixed(0)} W`
+      : `${g.power_w.toFixed(1)} W`;
+    return `<tr class="gpu-row${expanded ? ' expanded' : ''}" data-gpu="${esc(key)}">
+      <td class="gpu-id"><span class="gpu-caret">▸</span>GPU ${g.index}${name}${gpuThrottleHTML(g)}</td>
       <td><div class="vram-cell"><span>${(g.vram_used_mb / 1024).toFixed(1)} <span class="vram-total">/ ${(g.vram_total_mb / 1024).toFixed(1)} GB</span></span><div class="vram-bar">${segments}</div></div></td>
       <td>${g.mem_util_pct.toFixed(0)}%</td>
       <td>${g.util_pct.toFixed(0)}%</td>
       <td>${g.temp_c.toFixed(0)} °C</td>
-      <td>${g.power_w.toFixed(1)} W</td>
+      <td>${power}</td>
       <td>${g.clock_mhz.toFixed(0)} MHz</td>
-    </tr>`;
+    </tr>
+    <tr class="gpu-detail"${expanded ? '' : ' hidden'}><td colspan="7">${gpuDetailHTML(g, procs)}</td></tr>`;
   }).join('');
   return `<table class="gpu-table">
     <thead><tr><th>GPU</th><th>VRAM</th><th>Mem busy</th><th>Util</th><th>Temp</th><th>Power</th><th>Clock</th></tr></thead>
@@ -1279,19 +1446,25 @@ function renderGPUs(last) {
   const models = last.gpu_models || [];
   const visible = visibleGPUs(last, selectedModel);
   const visibleModels = models.filter(m => visible.some(g => g.index === m.gpu));
-  setHTML(document.getElementById('gpu_panel'), gpuTableHTML(visible, visibleModels) + gpuLegendHTML([{gpus: visible, models: visibleModels}]));
+  setHTML(document.getElementById('gpu_panel'), gpuTableHTML(visible, visibleModels, last.gpu_procs || [], selectedModel) + gpuLegendHTML([{gpus: visible, models: visibleModels}]));
 }
 
 function renderGPUsFleet(nodes) {
   const entries = nodes.map(node => {
     const latest = node.latest || {};
-    return {gpus: latest.gpus || [], models: latest.gpu_models || []};
+    return {gpus: latest.gpus || [], models: latest.gpu_models || [], procs: latest.gpu_procs || []};
   });
-  const blocks = nodes.map((node, i) => `
+  const blocks = nodes.map((node, i) => {
+    const throttled = entries[i].gpus.filter(g => g.throttle && g.throttle.length);
+    const chip = throttled.length
+      ? `<span class="throttle-chip" title="${esc(throttled.map(g => `GPU ${g.index}: ${g.throttle.join(', ')}`).join(' · '))}">throttled</span>`
+      : '';
+    return `
     <div class="gpu-node">
-      <div class="gpu-node-title">${esc(node.node_name)}</div>
-      ${gpuTableHTML(entries[i].gpus, entries[i].models)}
-    </div>`).join('');
+      <div class="gpu-node-title">${esc(node.node_name)}${chip}</div>
+      ${gpuTableHTML(entries[i].gpus, entries[i].models, entries[i].procs, node.node_name)}
+    </div>`;
+  }).join('');
   setHTML(document.getElementById('gpu_panel'), blocks + gpuLegendHTML(entries));
 }
 
@@ -1310,6 +1483,9 @@ async function refresh() {
     setValue('gpu_temp', last.gpu_temp_c.toFixed(0));
     setValue('gpu_power', last.gpu_power_w.toFixed(1));
     setValue('kv_cache', last.kv_cache_pct.toFixed(1));
+    // The config sub-label describes one engine, so it stays empty in the
+    // combined view, where the samples of all models are merged.
+    setText(document.getElementById('kv_cache_sub'), model === 'all' ? '' : kvCacheConfigParts(last).join(' · '));
     setText(document.getElementById('running'), last.running.toFixed(0));
     setText(document.getElementById('waiting'), last.waiting.toFixed(0));
     setValue('prompt_tps', last.prompt_tps.toFixed(0));
@@ -1435,6 +1611,22 @@ function formatTokens(n) {
   return n.toFixed(0);
 }
 
+// The KV-cache configuration the engine exports via its cache_config_info
+// metric: used tokens against the capacity, cache dtype, GPU-memory budget,
+// and CPU offload. Empty when the endpoint exports no cache config, which
+// older vLLM versions and TensorFold do not.
+function kvCacheConfigParts(s) {
+  const parts = [];
+  if (s.kv_cache_tokens > 0) {
+    const used = (s.kv_cache_pct || 0) / 100 * s.kv_cache_tokens;
+    parts.push(`${formatTokens(used)} / ${formatTokens(s.kv_cache_tokens)} tokens`);
+  }
+  if (s.kv_cache_dtype) parts.push(`KV dtype ${s.kv_cache_dtype}`);
+  if (s.gpu_mem_budget > 0) parts.push(`GPU budget ${(s.gpu_mem_budget * 100).toFixed(0)}%`);
+  if (s.kv_cache_offload_gb > 0) parts.push(`${s.kv_cache_offload_gb} GB CPU offload`);
+  return parts;
+}
+
 function updateHostMetricVisibility() {
   const showFleetOverview = selectedModel === 'all';
   document.querySelectorAll('[data-host-metric]').forEach(card => {
@@ -1490,12 +1682,14 @@ async function refreshOverview() {
     if (selectedModel === 'all') renderGPUsFleet(nodes);
     setHTML(document.getElementById('model-overview'), overviewData.map(model => {
       const latest = model.latest || {};
+      const kvParts = kvCacheConfigParts(latest);
+      const kvTip = kvParts.length ? ` title="${esc(kvParts.join(' · '))}"` : '';
       return `<div class="model-card">
         <div class="model-identity">
           <div class="model-name">${esc(model.name)}</div>
           <div class="model-status"><span class="status-dot ${model.online ? 'online' : ''}"></span>${model.online ? 'Online' : 'Offline'} · ${esc(model.node_name)} · ${formatUptime(model.info.service_uptime_seconds)}</div>
         </div>
-        <div class="model-stat"><div class="k">KV cache</div><div class="v">${(latest.kv_cache_pct || 0).toFixed(1)}%</div></div>
+        <div class="model-stat"><div class="k">KV cache</div><div class="v"${kvTip}>${(latest.kv_cache_pct || 0).toFixed(1)}%</div>${latest.kv_cache_tokens > 0 ? `<div class="cap">${formatTokens(latest.kv_cache_tokens)} tok</div>` : ''}</div>
         <div class="model-stat"><div class="k">Prefix hit</div><div class="v">${(latest.prefix_cache_hit_pct || 0).toFixed(1)}%</div></div>
         <div class="model-stat"><div class="k">Requests</div><div class="v">${(latest.running || 0).toFixed(0)} / ${(latest.waiting || 0).toFixed(0)}</div></div>
         <div class="model-stat"><div class="k">Throughput</div><div class="v">${((latest.prompt_tps || 0) + (latest.gen_tps || 0)).toFixed(0)} tok/s</div></div>
@@ -1525,6 +1719,20 @@ document.querySelector('.model-switcher').addEventListener('click', event => {
   updateHostMetricVisibility();
   if (selectedModel === 'all') overviewTask.now();
   viewTasks.forEach(task => task.now());
+});
+
+// Toggles the detail row of a GPU. One listener on the panel: the tables are
+// rebuilt on every refresh, the listener survives.
+document.getElementById('gpu_panel').addEventListener('click', event => {
+  const row = event.target.closest('tr.gpu-row');
+  if (!row) return;
+  const detail = row.nextElementSibling;
+  if (!detail || !detail.classList.contains('gpu-detail')) return;
+  detail.hidden = !detail.hidden;
+  row.classList.toggle('expanded', !detail.hidden);
+  const key = row.dataset.gpu;
+  if (detail.hidden) gpuExpanded.delete(key);
+  else gpuExpanded.add(key);
 });
 
 // Each task waits for its previous run to finish before it schedules the

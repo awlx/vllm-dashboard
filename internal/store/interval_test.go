@@ -96,26 +96,56 @@ func TestLongHistoryRestartsScheduleAfterGap(t *testing.T) {
 	}
 }
 
-// Long points must not carry the per-GPU slices of their latest poll: the UI
-// renders GPUs only from the latest sample, and the frozen slices would
-// bloat every stored point.
-func TestLongHistoryDropsGPUSlices(t *testing.T) {
+// Long points carry the per-GPU averages of their window so the 24h charts
+// can draw one line per GPU. Model attribution and the process list stay on
+// the latest sample only and must not be frozen into stored points.
+func TestLongHistoryAveragesGPUSlices(t *testing.T) {
 	state := &ModelState{}
 	start := time.Unix(1_700_000_000, 0)
+	gpus := func(util0, util1 float64) []sample.GPUStat {
+		return []sample.GPUStat{
+			{Index: 1, Name: "gpu-b", UtilPct: util1, TempC: 70},
+			{Index: 0, Name: "gpu-a", UtilPct: util0, TempC: 60},
+		}
+	}
 	s := sample.Sample{
 		Time:       start.UnixMilli(),
-		GPUs:       []sample.GPUStat{{Index: 0, VRAMUsedMB: 1000, VRAMTotalMB: 8000}},
+		GPUs:       gpus(20, 80),
 		GPUModels:  []sample.GPUModelMem{{GPU: 0, Model: "m", MB: 1000}},
+		GPUProcs:   []sample.GPUProc{{GPU: 0, PID: 42, MB: 1000}},
 		GPUUtilPct: 50,
 	}
 	AppendLongSample(state, s, start)
+	s.Time = start.Add(time.Second).UnixMilli()
+	s.GPUs = gpus(60, 40)
+	AppendLongSample(state, s, start.Add(time.Second))
+	s.Time = start.Add(LongInterval).UnixMilli()
+	s.GPUs = gpus(100, 0)
 	AppendLongSample(state, s, start.Add(LongInterval))
-	for index, point := range state.LongHistory {
-		if point.GPUs != nil || point.GPUModels != nil {
-			t.Fatalf("long point %d carries GPU slices: %+v", index, point)
-		}
-		if point.GPUUtilPct != 50 {
-			t.Fatalf("long point %d lost GPU aggregate: %+v", index, point)
-		}
+
+	if len(state.LongHistory) != 2 {
+		t.Fatalf("%d long samples, want 2", len(state.LongHistory))
+	}
+	if point := state.LongHistory[0]; len(point.GPUs) != 2 ||
+		point.GPUs[0].Index != 0 || point.GPUs[0].UtilPct != 20 ||
+		point.GPUs[1].Index != 1 || point.GPUs[1].UtilPct != 80 {
+		t.Fatalf("first point not the single poll of its window: %+v", point.GPUs)
+	}
+	point := state.LongHistory[1]
+	if point.GPUModels != nil {
+		t.Fatalf("long point carries model attribution: %+v", point)
+	}
+	if point.GPUProcs != nil {
+		t.Fatalf("long point carries the process list: %+v", point)
+	}
+	if len(point.GPUs) != 2 {
+		t.Fatalf("long point has %d GPUs, want 2", len(point.GPUs))
+	}
+	// The second window holds the polls at +1s and +60s.
+	if point.GPUs[0].Index != 0 || point.GPUs[0].Name != "gpu-a" || point.GPUs[0].UtilPct != 80 || point.GPUs[0].TempC != 60 {
+		t.Fatalf("GPU 0 not averaged over the window: %+v", point.GPUs[0])
+	}
+	if point.GPUs[1].Index != 1 || point.GPUs[1].Name != "gpu-b" || point.GPUs[1].UtilPct != 20 || point.GPUs[1].TempC != 70 {
+		t.Fatalf("GPU 1 not averaged over the window: %+v", point.GPUs[1])
 	}
 }
