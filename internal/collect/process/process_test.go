@@ -23,6 +23,24 @@ func TestSpeculativeConfigFromDottedArgs(t *testing.T) {
 	}
 }
 
+func TestTensorFoldRuntimeIdentity(t *testing.T) {
+	old := procRoot
+	procRoot = t.TempDir()
+	t.Cleanup(func() { procRoot = old })
+	dir := filepath.Join(procRoot, "42")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	args := "tensorfold-native\x00serve\x00/models/packed\x00--name\x00chat.v2\x00"
+	if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(args), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, pid := Identity(config.Model{Port: "8000"})
+	if pid != "42" || info.Model != "/models/packed" || DisplayName(info, "fallback") != "chat.v2" {
+		t.Fatalf("pid %q, identity %+v", pid, info)
+	}
+}
+
 func TestModelDisplayNameUsesRuntimeIdentity(t *testing.T) {
 	info := sample.ServerInfo{ServedModelName: "nemotron-3.5-lightning-30b-a3b"}
 	if got := DisplayName(info, "Secondary model"); got != info.ServedModelName {
