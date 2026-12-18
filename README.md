@@ -27,7 +27,9 @@ the host. One Go binary monitors one node or a fleet of nodes.
   A dash means the reading is unavailable. Power lines are dashed.
 - Host data from `/proc` and sysfs.
 - Automatic discovery of local vLLM and TensorFold servers.
-- Fleet view of many nodes and models.
+- Fleet view of many nodes and models. When several instances serve the same
+  model name, the switcher and the chart legends tag each instance with the
+  GPUs it uses, else its node, else its port, so the instances stay apart.
 - Prometheus `/metrics` endpoint and a Grafana dashboard.
 - 24 hours of history in memory.
 - One binary with an embedded web UI.

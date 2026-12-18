@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -229,6 +231,7 @@ func (f *Fleet) LocalOverview() []sample.ModelOverview {
 		status := f.store.Status(model.Key)
 		item := sample.ModelOverview{
 			Key: config.ScopedModelKey(node.Key, model.Key), Name: process.DisplayName(info, model.Name),
+			Port:    model.Port,
 			NodeKey: node.Key, NodeName: config.DisplayName(node.Name, node.Hostname), Info: info,
 			Latest: status.Latest,
 		}
@@ -266,5 +269,122 @@ func (f *Fleet) CombinedOverview(ctx context.Context) []sample.ModelOverview {
 		}
 		overview = append(overview, peerModels...)
 	}
+	assignModelLabels(overview)
 	return overview
+}
+
+// assignModelLabels fills Label of each overview item. A name that one
+// instance serves stays as it is. Instances that share a name get a tag so
+// that they stay distinguishable: the GPUs they use, else the node plus the
+// GPUs, else the node, else the port, else a running number. Each step is
+// used only when it tells every instance of the group apart.
+func assignModelLabels(overview []sample.ModelOverview) {
+	groups := map[string][]int{}
+	var order []string
+	for index := range overview {
+		name := overview[index].Name
+		if name == "" {
+			name = overview[index].Key
+		}
+		if _, ok := groups[name]; !ok {
+			order = append(order, name)
+		}
+		groups[name] = append(groups[name], index)
+	}
+	for _, name := range order {
+		indexes := groups[name]
+		if len(indexes) == 1 {
+			overview[indexes[0]].Label = name
+			continue
+		}
+		tags := uniqueTags(overview, indexes)
+		for position, index := range indexes {
+			if tags == nil {
+				overview[index].Label = fmt.Sprintf("%s #%d", name, position+1)
+				continue
+			}
+			overview[index].Label = name + " · " + tags[position]
+		}
+	}
+}
+
+// uniqueTags returns the first tag level that tells every instance of the
+// group apart, or nil when no level does.
+func uniqueTags(items []sample.ModelOverview, indexes []int) []string {
+	gpus := make([]string, len(indexes))
+	nodes := make([]string, len(indexes))
+	ports := make([]string, len(indexes))
+	nodeGPUs := make([]string, len(indexes))
+	for position, index := range indexes {
+		gpus[position] = gpuTagOf(items[index])
+		nodes[position] = items[index].NodeName
+		if items[index].Port != "" {
+			ports[position] = ":" + items[index].Port
+		} else {
+			ports[position] = localModelKey(items[index].Key)
+		}
+		if gpus[position] != "" && nodes[position] != "" {
+			nodeGPUs[position] = nodes[position] + " " + gpus[position]
+		}
+	}
+	for _, level := range [][]string{gpus, nodeGPUs, nodes, ports} {
+		if allSet(level) && allDistinct(level) {
+			return level
+		}
+	}
+	return nil
+}
+
+// gpuTagOf returns the GPUs one instance uses, from the per-model VRAM
+// attribution of its latest sample: "GPU 0" or "GPU 0+1". It returns "" when
+// the sample carries no attribution, as on AMD hosts or in a container
+// without pid host.
+func gpuTagOf(item sample.ModelOverview) string {
+	local := localModelKey(item.Key)
+	seen := map[int]bool{}
+	var indexes []int
+	for _, model := range item.Latest.GPUModels {
+		if model.Model != local || model.MB <= 0 || seen[model.GPU] {
+			continue
+		}
+		seen[model.GPU] = true
+		indexes = append(indexes, model.GPU)
+	}
+	if len(indexes) == 0 {
+		return ""
+	}
+	sort.Ints(indexes)
+	parts := make([]string, len(indexes))
+	for index, gpu := range indexes {
+		parts[index] = strconv.Itoa(gpu)
+	}
+	return "GPU " + strings.Join(parts, "+")
+}
+
+// localModelKey returns the part of a scoped key after the node key.
+func localModelKey(key string) string {
+	if slash := strings.LastIndexByte(key, '/'); slash >= 0 {
+		return key[slash+1:]
+	}
+	return key
+}
+
+func allSet(values []string) bool {
+	for _, value := range values {
+		if value == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func allDistinct(values []string) bool {
+	seen := make(map[string]bool, len(values))
+	for _, value := range values {
+		if seen[value] {
+			return false
+		}
+		seen[value] = true
+	}
+	return true
 }

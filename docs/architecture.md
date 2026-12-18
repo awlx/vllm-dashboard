@@ -499,7 +499,7 @@ All endpoints are on the `listen` address. There is no authentication.
 | --- | --- | --- |
 | `GET /` | Embedded UI | — |
 | `GET /api/node` | `key`, `name`, and `hostname` of this node. The collector uses it to name the peer. | Not used |
-| `GET /api/overview` | List of models: key, name, node, `online`, latest sample, server info, token usage. Includes peers. | Not used |
+| `GET /api/overview` | List of models: key, name, display label, port, node, `online`, latest sample, server info, token usage. Includes peers. The label tags instances that share a model name with their GPUs, node, or port. | Not used |
 | `GET /api/metrics` | Live samples (about 5 minutes) | `all` (default), local key, or `node/model` |
 | `GET /api/metrics/long` | 24-hour samples at one-minute resolution | Same as `/api/metrics` |
 | `GET /api/info` | Model and service metadata (command-line values, vLLM and kernel version, systemd uptime and restarts) | A model key is required |
