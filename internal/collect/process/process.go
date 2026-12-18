@@ -285,16 +285,10 @@ func Identity(model config.Model) (sample.ServerInfo, string) {
 	} else if pid, err := findVLLMPid(model); err == nil {
 		processPID = pid
 		if args, aerr := readCmdlineArgs(pid); aerr == nil {
-			info.Model = argValue(args, "--model")
-			if info.Model == "" {
-				for i, a := range args {
-					if a == "serve" && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-						info.Model = args[i+1]
-						break
-					}
-				}
+			if server, ok := discovery.ParseCmdline(args); ok {
+				info.Model = server.Model
+				info.ServedModelName = server.ServedName
 			}
-			info.ServedModelName = argValue(args, "--served-model-name")
 			info.MaxModelLen = argValue(args, "--max-model-len")
 			info.GPUMemUtilization = argValue(args, "--gpu-memory-utilization")
 			info.MaxNumBatchedTokens = argValue(args, "--max-num-batched-tokens")
