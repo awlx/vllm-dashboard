@@ -31,6 +31,149 @@ func TestPeerAPIForwardsModelAndDecodesResponse(t *testing.T) {
 	}
 }
 
+// Labels keep instances of the same model name apart. Each step is used only
+// when it tells every instance of the group apart: the GPUs, the node plus
+// the GPUs, the node, the port, and as a last resort a running number.
+func TestAssignModelLabels(t *testing.T) {
+	gpus := func(key string, indexes ...int) []sample.GPUModelMem {
+		var models []sample.GPUModelMem
+		for _, index := range indexes {
+			models = append(models, sample.GPUModelMem{GPU: index, Model: key, MB: 1000})
+		}
+		return models
+	}
+	item := func(key, name, node, port string, models []sample.GPUModelMem) sample.ModelOverview {
+		return sample.ModelOverview{
+			Key: key, Name: name, NodeName: node, Port: port,
+			Latest: sample.Sample{GPUModels: models},
+		}
+	}
+	tests := []struct {
+		name  string
+		items []sample.ModelOverview
+		want  []string
+	}{
+		{
+			name: "single instances keep their names",
+			items: []sample.ModelOverview{
+				item("n/qwen-main", "qwen-main", "n", "", nil),
+				item("n/qwen-minor", "qwen-minor", "n", "", nil),
+			},
+			want: []string{"qwen-main", "qwen-minor"},
+		},
+		{
+			name: "same node, different GPUs",
+			items: []sample.ModelOverview{
+				item("n/qwen3", "qwen3", "de-01", "8000", gpus("qwen3", 0)),
+				item("n/vllm-8001", "qwen3", "de-01", "8001", gpus("vllm-8001", 1)),
+			},
+			want: []string{"qwen3 · GPU 0", "qwen3 · GPU 1"},
+		},
+		{
+			name: "cross node, same GPU index",
+			items: []sample.ModelOverview{
+				item("a/qwen3", "qwen3", "node-a", "8000", gpus("qwen3", 0)),
+				item("b/qwen3", "qwen3", "node-b", "8000", gpus("qwen3", 0)),
+			},
+			want: []string{"qwen3 · node-a GPU 0", "qwen3 · node-b GPU 0"},
+		},
+		{
+			name: "same node, same GPU set",
+			items: []sample.ModelOverview{
+				item("n/qwen3", "qwen3", "de-01", "8000", gpus("qwen3", 0, 1)),
+				item("n/vllm-8001", "qwen3", "de-01", "8001", gpus("vllm-8001", 0, 1)),
+			},
+			want: []string{"qwen3 · :8000", "qwen3 · :8001"},
+		},
+		{
+			name: "no attribution on one node",
+			items: []sample.ModelOverview{
+				item("n/qwen3", "qwen3", "de-01", "8000", nil),
+				item("n/vllm-8001", "qwen3", "de-01", "8001", nil),
+			},
+			want: []string{"qwen3 · :8000", "qwen3 · :8001"},
+		},
+		{
+			name: "no attribution on two nodes",
+			items: []sample.ModelOverview{
+				item("a/qwen3", "qwen3", "node-a", "8000", nil),
+				item("b/qwen3", "qwen3", "node-b", "8000", nil),
+			},
+			want: []string{"qwen3 · node-a", "qwen3 · node-b"},
+		},
+		{
+			name: "peer without a port falls back to its key",
+			items: []sample.ModelOverview{
+				item("n/qwen3", "qwen3", "de-01", "8000", nil),
+				item("n/vllm-8001", "qwen3", "de-01", "", nil),
+			},
+			want: []string{"qwen3 · :8000", "qwen3 · vllm-8001"},
+		},
+		{
+			name: "duplicate node names fall back to the port",
+			items: []sample.ModelOverview{
+				item("a/qwen3", "qwen3", "same-name", "8000", nil),
+				item("b/qwen3", "qwen3", "same-name", "8001", nil),
+			},
+			want: []string{"qwen3 · :8000", "qwen3 · :8001"},
+		},
+		{
+			name: "three instances, two on the same GPU set",
+			items: []sample.ModelOverview{
+				item("n/qwen3", "qwen3", "de-01", "8000", gpus("qwen3", 0)),
+				item("n/vllm-8001", "qwen3", "de-01", "8001", gpus("vllm-8001", 0)),
+				item("n/vllm-8002", "qwen3", "de-01", "8002", gpus("vllm-8002", 1)),
+			},
+			want: []string{"qwen3 · :8000", "qwen3 · :8001", "qwen3 · :8002"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			items := append([]sample.ModelOverview(nil), test.items...)
+			assignModelLabels(items)
+			seen := map[string]bool{}
+			for index, want := range test.want {
+				if items[index].Label != want {
+					t.Errorf("label %d = %q, want %q", index, items[index].Label, want)
+				}
+				if seen[items[index].Label] {
+					t.Errorf("label %q is not unique", items[index].Label)
+				}
+				seen[items[index].Label] = true
+			}
+		})
+	}
+}
+
+// Two local instances of the same model reach the overview with distinct
+// labels, so the switcher and the chart legends stay unambiguous.
+func TestCombinedOverviewLabelsDuplicateLocalModels(t *testing.T) {
+	cfg := config.Config{Node: config.Node{Key: "de-01", Name: "de-01", Models: []config.Model{
+		{Key: "qwen3", Name: "qwen3", Port: "8000"},
+		{Key: "vllm-8001", Name: "qwen3", Port: "8001"},
+	}}}
+	overview := New(cfg, store.New(cfg), process.NewCache("", "")).CombinedOverview(t.Context())
+	if len(overview) != 2 {
+		t.Fatalf("unexpected overview: %+v", overview)
+	}
+	want := []string{"qwen3 · :8000", "qwen3 · :8001"}
+	for index, label := range want {
+		if overview[index].Label != label {
+			t.Errorf("label %d = %q, want %q", index, overview[index].Label, label)
+		}
+	}
+}
+
+// The overview carries the port so that the UI can tell apart two instances
+// of the same model on one node.
+func TestLocalOverviewCarriesThePort(t *testing.T) {
+	cfg := config.Config{Node: config.Node{Key: "node-a", Name: "Node A", Models: []config.Model{{Key: "m", Name: "Model A", Port: "8000"}}}}
+	overview := New(cfg, store.New(cfg), process.NewCache("", "")).LocalOverview()
+	if len(overview) != 1 || overview[0].Port != "8000" || overview[0].Key != "node-a/m" {
+		t.Fatalf("unexpected overview: %+v", overview)
+	}
+}
+
 func TestCombinedOverviewScopesPeerModels(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode([]sample.ModelOverview{{Key: "node-b/model-a", Name: "Model A"}})
@@ -44,6 +187,9 @@ func TestCombinedOverviewScopesPeerModels(t *testing.T) {
 	overview := New(cfg, store.New(cfg), process.NewCache("", "")).CombinedOverview(t.Context())
 	if len(overview) != 1 || overview[0].Key != "node-b/model-a" || overview[0].NodeName != "node-b" {
 		t.Fatalf("unexpected overview: %+v", overview)
+	}
+	if overview[0].Label != "Model A" {
+		t.Fatalf("overview did not label the model: %+v", overview)
 	}
 }
 

@@ -1167,7 +1167,7 @@ function renderAllSet(set, sharedData, histories) {
     id: `${model.key}:${field}`,
     data: model.samples.map(sample => sample[field]),
     color: variant === 'primary' ? modelColor(model.key) : modelStyle(model.key).secondary,
-    label: `${model.name} · ${label}`,
+    label: `${modelLabel(model.key)} · ${label}`,
     axis,
   }));
   const nodeSeries = (field, variant, label, axis) => nodes.map(node => ({
@@ -1288,6 +1288,13 @@ function modelName(key) {
   if (key === 'other') return 'Other memory';
   const model = overviewData.find(item => item.key === keyOf(key));
   return model ? model.name || key : key;
+}
+
+// Display label from the overview, which tags duplicates with the GPUs,
+// the node, or the port. The name is the fallback for an older peer.
+function modelLabel(key) {
+  const model = overviewData.find(item => item.key === key);
+  return model ? (model.label || model.name || key) : localKeyOf(key);
 }
 
 function modelColor(key) {
@@ -1689,12 +1696,12 @@ async function refreshOverview() {
   try {
     overviewData = await (await fetch('/api/overview')).json();
     const switcher = document.querySelector('.model-switcher');
-    const switcherKey = JSON.stringify(overviewData.map(model => [model.key, model.name, model.node_name]));
+    const switcherKey = JSON.stringify(overviewData.map(model => [model.key, modelLabel(model.key), model.node_name]));
     if (switcher.__key !== switcherKey) {
       switcher.__key = switcherKey;
       switcher.innerHTML = [
         `<button type="button" class="${selectedModel === 'all' ? 'active' : ''}" data-model="all" aria-pressed="${selectedModel === 'all'}">All models</button>`,
-        ...overviewData.map(model => `<button type="button" class="${selectedModel === model.key ? 'active' : ''}" data-model="${esc(model.key)}" aria-pressed="${selectedModel === model.key}" title="${esc(model.node_name)}">${esc(model.name)}</button>`),
+        ...overviewData.map(model => `<button type="button" class="${selectedModel === model.key ? 'active' : ''}" data-model="${esc(model.key)}" aria-pressed="${selectedModel === model.key}" title="${esc(model.node_name)}">${esc(modelLabel(model.key))}</button>`),
       ].join('');
     }
     const nodes = [...new Map(overviewData.map(model => [model.node_key, model])).values()];
@@ -1718,7 +1725,7 @@ async function refreshOverview() {
       const kvTip = kvParts.length ? ` title="${esc(kvParts.join(' · '))}"` : '';
       return `<div class="model-card">
         <div class="model-identity">
-          <div class="model-name">${esc(model.name)}</div>
+          <div class="model-name">${esc(modelLabel(model.key))}</div>
           <div class="model-status"><span class="status-dot ${model.online ? 'online' : ''}"></span>${model.online ? 'Online' : 'Offline'} · ${esc(model.node_name)} · ${formatUptime(model.info.service_uptime_seconds)}</div>
         </div>
         <div class="model-stat"><div class="k">KV cache</div><div class="v"${kvTip}>${(latest.kv_cache_pct || 0).toFixed(1)}%</div>${latest.kv_cache_tokens > 0 ? `<div class="cap">${formatTokens(latest.kv_cache_tokens)} tok</div>` : ''}</div>
@@ -1745,8 +1752,7 @@ document.querySelector('.model-switcher').addEventListener('click', event => {
     item.classList.toggle('active', item === button);
     item.setAttribute('aria-pressed', String(item === button));
   });
-  const model = overviewData.find(item => item.key === selectedModel);
-  const label = selectedModel === 'all' ? 'All model instances' : (model?.name || button.textContent);
+  const label = selectedModel === 'all' ? 'All model instances' : modelLabel(selectedModel);
   updateSubtitle(label);
   updateHostMetricVisibility();
   if (selectedModel === 'all') overviewTask.now();
@@ -1833,7 +1839,7 @@ updateSubtitle('All model instances');
   // The fleet view needs the model list before it can load model histories.
   await Promise.all([loadSettings(), overviewTask.now()]);
   liveTask.intervalMs = pollIntervalMs;
-  updateSubtitle(selectedModel === 'all' ? 'All model instances' : (overviewData.find(item => item.key === selectedModel)?.name || selectedModel));
+  updateSubtitle(selectedModel === 'all' ? 'All model instances' : modelLabel(selectedModel));
   viewTasks.forEach(task => task.now());
 })();
 </script>

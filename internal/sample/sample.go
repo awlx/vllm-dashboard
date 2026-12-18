@@ -111,8 +111,14 @@ type TokenUsage struct {
 }
 
 type ModelOverview struct {
-	Key      string     `json:"key"`
-	Name     string     `json:"name"`
+	Key  string `json:"key"`
+	Name string `json:"name"`
+	// Label is the display label: the name, tagged to stay unique when
+	// several instances serve the same model name.
+	Label string `json:"label,omitempty"`
+	// Port is the port the instance listens on. The UI uses it to tell apart
+	// instances that share a model name and the same GPUs.
+	Port     string     `json:"port,omitempty"`
 	NodeKey  string     `json:"node_key"`
 	NodeName string     `json:"node_name"`
 	Online   bool       `json:"online"`
