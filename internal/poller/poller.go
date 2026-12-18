@@ -5,6 +5,7 @@ package poller
 import (
 	"log"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -191,6 +192,10 @@ func attributeGPUProcs(reading gpu.Reading) []sample.GPUProc {
 // the same model on the same GPU. Processes on a GPU that is not in the
 // reading are dropped.
 func attributeGPUModels(reading gpu.Reading, keys map[int]string) []sample.GPUModelMem {
+	return modelMemory(reading, keys, process.AnonymousMB)
+}
+
+func modelMemory(reading gpu.Reading, keys map[int]string, anonymousMB func(int) (float64, error)) []sample.GPUModelMem {
 	if len(reading.Procs) == 0 {
 		return nil
 	}
@@ -204,17 +209,30 @@ func attributeGPUModels(reading gpu.Reading, keys map[int]string) []sample.GPUMo
 		gpu   int
 		model string
 	}
+	// Host counters belong to the process, not to each GPU it uses.
+	shared := len(reading.GPUs) == 1 && reading.GPUs[0].VRAMTotalMB == 0 &&
+		strings.Contains(strings.ToUpper(reading.GPUs[0].Name), "GB10")
 	sums := map[pair]float64{}
+	anon := map[pair]float64{}
+	seen := map[int]bool{}
 	for _, proc := range reading.Procs {
 		index, ok := byUUID[proc.UUID]
 		if !ok {
 			continue
 		}
-		sums[pair{index, keys[proc.PID]}] += proc.MB
+		k := pair{index, keys[proc.PID]}
+		sums[k] += proc.MB
+		if shared && k.model != "" && k.model != process.OtherModel && !seen[proc.PID] {
+			seen[proc.PID] = true
+			// A process can exit between the driver query and the status read.
+			if mb, err := anonymousMB(proc.PID); err == nil {
+				anon[k] += mb
+			}
+		}
 	}
 	result := make([]sample.GPUModelMem, 0, len(sums))
 	for pair, mb := range sums {
-		result = append(result, sample.GPUModelMem{GPU: pair.gpu, Model: pair.model, MB: mb})
+		result = append(result, sample.GPUModelMem{GPU: pair.gpu, Model: pair.model, MB: mb, AnonMB: anon[pair]})
 	}
 	sort.Slice(result, func(i, j int) bool {
 		if result[i].GPU != result[j].GPU {

@@ -81,6 +81,8 @@ type GPUModelMem struct {
 	GPU   int     `json:"gpu"`
 	Model string  `json:"model"`
 	MB    float64 `json:"mb"`
+	// Separate from driver memory: anonymous pages may include mapped GPU buffers.
+	AnonMB float64 `json:"anon_mb,omitempty"`
 }
 
 // GPUProc is one process on one GPU: the VRAM it holds, its command name,

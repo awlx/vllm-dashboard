@@ -19,6 +19,21 @@ const OtherModel = "other"
 // of the API server process.
 const attributeAncestorDepth = 5
 
+// AnonymousMB excludes file-backed weights and the filesystem cache.
+func AnonymousMB(pid int) (float64, error) {
+	data, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "status"))
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if value, ok := strings.CutPrefix(line, "RssAnon:"); ok {
+			kb, err := strconv.ParseUint(strings.TrimSpace(strings.TrimSuffix(value, "kB")), 10, 64)
+			return float64(kb) / 1024, err
+		}
+	}
+	return 0, os.ErrNotExist
+}
+
 // Attribute maps each PID to the key of the configured model that owns it,
 // or to OtherModel. A PID belongs to a model when its own command line, or
 // the command line of one of its ancestors, starts a vLLM or TensorFold

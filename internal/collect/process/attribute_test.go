@@ -28,6 +28,20 @@ func writeProc(t *testing.T, root string, pid int, cmdline []string, ppid int) {
 	}
 }
 
+func TestAnonymousMB(t *testing.T) {
+	old := procRoot
+	procRoot = t.TempDir()
+	t.Cleanup(func() { procRoot = old })
+	writeProc(t, procRoot, 7, []string{"server"}, 1)
+	data := []byte("VmRSS:\t10240 kB\nRssAnon:\t3072 kB\nRssFile:\t7168 kB\n")
+	if err := os.WriteFile(filepath.Join(procRoot, "7", "status"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if mb, err := AnonymousMB(7); err != nil || mb != 3 {
+		t.Fatalf("anonymous memory = %v MiB, error %v", mb, err)
+	}
+}
+
 func TestAttribute(t *testing.T) {
 	root := t.TempDir()
 	writeProc(t, root, 1, []string{"/sbin/init"}, 0)
