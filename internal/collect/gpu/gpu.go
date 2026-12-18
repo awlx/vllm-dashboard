@@ -428,6 +428,8 @@ func parseNvidiaSMI(out []byte) Reading {
 		}
 		if v, ok := nvidiaField(fields[nvidiaMemUtil]); ok {
 			gpu.MemUtilPct = v
+		} else {
+			gpu.MemUtilUnavailable = true
 		}
 		if v, ok := nvidiaField(fields[nvidiaTemp]); ok {
 			gpu.TempC = v
