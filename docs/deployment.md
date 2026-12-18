@@ -19,6 +19,10 @@ The package installs these files:
 The package creates the `vllm-dashboard` system user. It adds the user to the
 `video` and `render` groups if they exist.
 
+If you customize `RestrictAddressFamilies`, keep `AF_NETLINK`. The collector
+uses it to identify local LAN addresses. Without it, GPU memory for a local
+model can appear under **Other memory**.
+
 The package enables and starts the service. An upgrade restarts it. The
 configuration file `/etc/vllm-dashboard/dashboard.json` is optional. Without
 it, the service uses the defaults and listens on port 9090 on all interfaces.
