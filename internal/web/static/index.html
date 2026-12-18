@@ -845,6 +845,7 @@ class LineChart {
       if (s.data.length < 2) return;
       ctx.beginPath();
       ctx.strokeStyle = s.color;
+      ctx.setLineDash(s.dashed ? [6, 4] : []);
       ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
       // Gaps in the data (a GPU that misses a sample) break the line
@@ -1041,7 +1042,10 @@ function logError(e) {
 
 // Stable colors for the per-GPU chart lines, cycled when there are more
 // GPUs than colors.
-const gpuPalette = ['#22d3ee', '#34d399', '#fb923c', '#f472b6', '#a78bfa', '#fbbf24', '#60a5fa', '#4ade80'];
+const gpuPalette = ['#22d3ee', '#fb923c', '#a78bfa', '#34d399', '#f472b6', '#fbbf24', '#60a5fa', '#4ade80'];
+function gpuColor(slot, field) {
+  return gpuPalette[(slot + (field === 'power_w' ? gpuPalette.length / 2 : 0)) % gpuPalette.length];
+}
 
 // One series per GPU of the host. Every sample carries a gpus array with
 // the per-GPU numbers; field picks the number to plot, e.g. "util_pct".
@@ -1053,12 +1057,13 @@ function perGpuSeries(samples, field, opts = {}) {
   const suffix = opts.suffix || '';
   const indexes = [...new Set(samples.flatMap(sample => (sample.gpus || []).map(gpu => gpu.index)))].sort((a, b) => a - b);
   return indexes.map((index, i) => ({
-    id: `gpu:${field}:${prefix}:${index}`,
+    id: `gpu:${field}:${opts.nodeKey || prefix}:${index}`,
     data: samples.map(sample => {
       const gpu = (sample.gpus || []).find(entry => entry.index === index);
       return gpu ? gpu[field] : null;
     }),
-    color: gpuPalette[i % gpuPalette.length],
+    color: gpuColor((opts.offset || 0) + i, field),
+    dashed: field === 'power_w',
     label: `${prefix} ${index}${suffix}`,
     axis: opts.axis,
   }));
@@ -1173,26 +1178,27 @@ function renderAllSet(set, sharedData, histories) {
     axis,
   }));
 
-  // One line per GPU of each node, prefixed with the node name. Falls back
-  // to the per-node average when no sample carries per-GPU data.
-  const gpuUtil = nodes.flatMap(node => perGpuSeries(node.samples, 'util_pct', { prefix: `${node.name} · GPU` }));
-  set.gpu.update(
-    gpuUtil.length
-      ? gpuUtil
-      : nodeSeries('gpu_util_pct', 'primary', 'GPU util'),
-    times, { fixedMax: 100, unit: '%' });
-
-  const gpuThermal = nodes.flatMap(node => [
-    ...perGpuSeries(node.samples, 'temp_c', { prefix: `${node.name} · GPU`, suffix: ' · temperature' }),
-    ...perGpuSeries(node.samples, 'power_w', { prefix: `${node.name} · GPU`, suffix: ' · power', axis: 'right' }),
-  ]);
-  set.gpuThermal.update(
-    gpuThermal.length
-      ? gpuThermal
-      : [
-          ...nodeSeries('gpu_temp_c', 'primary', 'temperature'),
-          ...nodeSeries('gpu_power_w', 'secondary', 'power', 'right'),
-        ],
+  // GPU indices are local to each node. Reserve a palette slot even for
+  // nodes that report only host averages.
+  const gpuUtil = [], gpuThermal = [], gpuClocks = [];
+  for (const node of nodes) {
+    const opts = { prefix: `${node.name} · GPU`, nodeKey: node.key, offset: gpuUtil.length };
+    const lines = (field, label, axis) => {
+      const traces = perGpuSeries(node.samples, field, { ...opts, suffix: ` · ${label}`, axis });
+      if (traces.length) return traces;
+      const power = field === 'power_w';
+      return [{
+        id: `${node.key}:gpu_${field}`, label: `${node.name} · GPU ${label}`,
+        data: node.samples.map(s => s[`gpu_${field}`]), axis, dashed: power,
+        color: gpuColor(opts.offset, field),
+      }];
+    };
+    gpuUtil.push(...lines('util_pct', 'util'));
+    gpuThermal.push(...lines('temp_c', 'temperature'), ...lines('power_w', 'power', 'right'));
+    gpuClocks.push(...lines('clock_mhz', 'clock'));
+  }
+  set.gpu.update(gpuUtil, times, { fixedMax: 100, unit: '%' });
+  set.gpuThermal.update(gpuThermal,
     times, { minMax: 80, unit: '°C', rightMinMax: 100, rightUnit: ' W' });
 
   set.kv.update(
@@ -1223,11 +1229,8 @@ function renderAllSet(set, sharedData, histories) {
     ...nodeSeries('mem_used_pct', 'secondary', 'memory'),
   ], times, { fixedMax: 100, unit: '%' });
 
-  const gpuClocks = nodes.flatMap(node => perGpuSeries(node.samples, 'clock_mhz', { prefix: `${node.name} · GPU` }));
   set.clocks.update([
-    ...(gpuClocks.length
-      ? gpuClocks
-      : nodeSeries('gpu_clock_mhz', 'primary', 'GPU clock')),
+    ...gpuClocks,
     ...nodeSeries('cpu_clock_mhz', 'secondary', 'CPU avg clock'),
   ], times, { minMax: 1000, unit: ' MHz' });
 
@@ -1282,6 +1285,7 @@ function keyOf(local) {
 }
 
 function modelName(key) {
+  if (key === 'other') return 'Other memory';
   const model = overviewData.find(item => item.key === keyOf(key));
   return model ? model.name || key : key;
 }
@@ -1376,17 +1380,20 @@ function gpuTableHTML(gpus, models, procs, scope) {
       : (g.vendor ? `<span class="gpu-sub">${esc(gpuVendorLabel(g.vendor))}</span>` : '');
     const key = `${scope}|${g.index}`;
     const expanded = gpuExpanded.has(key);
-    const segments = gpuModelEntries(models, g.index).map(m => {
+    const allocations = gpuModelEntries(models, g.index).filter(m => m.model && m.model !== 'other');
+    const remaining = g.vram_used_mb - allocations.reduce((sum, m) => sum + m.mb, 0);
+    if (remaining > 0) allocations.push({model: 'other', mb: remaining});
+    const segments = allocations.map(m => {
       const width = g.vram_total_mb > 0 ? (m.mb / g.vram_total_mb) * 100 : 0;
-      return `<span class="vram-seg" style="width:${Math.min(100, Math.max(0, width)).toFixed(2)}%;background:${modelColor(m.model)}" title="${esc(modelName(m.model))}: ${(m.mb / 1024).toFixed(1)} GB"></span>`;
+      return `<span class="vram-seg" style="width:${Math.min(100, Math.max(0, width)).toFixed(2)}%;background:${modelColor(m.model)}" title="${esc(modelName(m.model))}: ${(m.mb / 1024).toFixed(1)} GiB"></span>`;
     }).join('');
     const power = g.power_limit_w > 0
       ? `${g.power_w.toFixed(1)} / ${g.power_limit_w.toFixed(0)} W`
       : `${g.power_w.toFixed(1)} W`;
     return `<tr class="gpu-row${expanded ? ' expanded' : ''}" data-gpu="${esc(key)}">
       <td class="gpu-id"><span class="gpu-caret">▸</span>GPU ${g.index}${name}${gpuThrottleHTML(g)}</td>
-      <td><div class="vram-cell"><span>${(g.vram_used_mb / 1024).toFixed(1)} <span class="vram-total">/ ${(g.vram_total_mb / 1024).toFixed(1)} GB</span></span><div class="vram-bar">${segments}</div></div></td>
-      <td>${g.mem_util_pct.toFixed(0)}%</td>
+      <td>${g.vram_total_mb > 0 && Number.isFinite(g.vram_used_mb) ? `<div class="vram-cell"><span>${(g.vram_used_mb / 1024).toFixed(1)} <span class="vram-total">/ ${(g.vram_total_mb / 1024).toFixed(1)} GiB</span></span><div class="vram-bar">${segments}</div></div>` : '–'}</td>
+      <td>${Number.isFinite(g.mem_util_pct) && !g.mem_util_unavailable ? `${g.mem_util_pct.toFixed(0)}%` : '–'}</td>
       <td>${g.util_pct.toFixed(0)}%</td>
       <td>${g.temp_c.toFixed(0)} °C</td>
       <td>${power}</td>
@@ -1395,9 +1402,19 @@ function gpuTableHTML(gpus, models, procs, scope) {
     <tr class="gpu-detail"${expanded ? '' : ' hidden'}><td colspan="7">${gpuDetailHTML(g, procs)}</td></tr>`;
   }).join('');
   return `<table class="gpu-table">
-    <thead><tr><th>GPU</th><th>VRAM</th><th>Mem busy</th><th>Util</th><th>Temp</th><th>Power</th><th>Clock</th></tr></thead>
+    <thead><tr><th>GPU</th><th>${gpus.every(g => g.shared) ? 'Shared RAM' : 'VRAM'}</th><th>Mem busy</th><th>Util</th><th>Temp</th><th>Power</th><th>Clock</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
+}
+
+// GB10 shares CPU and GPU memory. Keep raw readings intact.
+function displayGPUs(sample, gpus) {
+  return gpus.map(g => {
+    if (g.vram_total_mb > 0 || !/\bGB10\b/i.test(g.name)) return g;
+    const valid = sample.mem_total_gb > 0 && Number.isFinite(sample.mem_used_gb);
+    return { ...g, shared: true, vram_used_mb: valid ? sample.mem_used_gb * 1024 : 0,
+      vram_total_mb: valid ? sample.mem_total_gb * 1024 : 0 };
+  });
 }
 
 // Builds the legend under the GPU table: total VRAM per model over all
@@ -1406,12 +1423,12 @@ function gpuLegendHTML(entries) {
   const totals = new Map();
   for (const {gpus, models} of entries) {
     for (const m of models || []) {
-      if (m.mb <= 0 || m.model === 'other') continue;
+      if (m.mb <= 0 || !m.model || m.model === 'other') continue;
       totals.set(m.model, (totals.get(m.model) || 0) + m.mb);
     }
     const attributed = new Map();
     for (const m of models || []) {
-      if (m.model !== 'other' && m.mb > 0) attributed.set(m.gpu, (attributed.get(m.gpu) || 0) + m.mb);
+      if (m.model && m.model !== 'other' && m.mb > 0) attributed.set(m.gpu, (attributed.get(m.gpu) || 0) + m.mb);
     }
     for (const g of gpus || []) {
       const used = g.vram_used_mb - (attributed.get(g.index) || 0);
@@ -1422,7 +1439,7 @@ function gpuLegendHTML(entries) {
   const items = [...totals.entries()]
     .filter(([, mb]) => (mb / 1024).toFixed(1) !== '0.0')
     .sort((a, b) => (a[0] === 'other' ? 1 : 0) - (b[0] === 'other' ? 1 : 0) || b[1] - a[1])
-    .map(([model, mb]) => `<span class="gpu-legend-item"><span class="gpu-legend-dot" style="background:${modelColor(model)}"></span>${esc(modelName(model))} <span class="legend-value">${(mb / 1024).toFixed(1)} GB</span></span>`);
+    .map(([model, mb]) => `<span class="gpu-legend-item"><span class="gpu-legend-dot" style="background:${modelColor(model)}"></span>${esc(modelName(model))} <span class="legend-value">${(mb / 1024).toFixed(1)} GiB</span></span>`);
   if (!items.length) return '';
   return `<div class="gpu-legend">${items.join('')}</div>`;
 }
@@ -1444,7 +1461,7 @@ function visibleGPUs(last, model) {
 function renderGPUs(last) {
   const gpus = last.gpus || [];
   const models = last.gpu_models || [];
-  const visible = visibleGPUs(last, selectedModel);
+  const visible = displayGPUs(last, visibleGPUs(last, selectedModel));
   const visibleModels = models.filter(m => visible.some(g => g.index === m.gpu));
   setHTML(document.getElementById('gpu_panel'), gpuTableHTML(visible, visibleModels, last.gpu_procs || [], selectedModel) + gpuLegendHTML([{gpus: visible, models: visibleModels}]));
 }
@@ -1452,7 +1469,7 @@ function renderGPUs(last) {
 function renderGPUsFleet(nodes) {
   const entries = nodes.map(node => {
     const latest = node.latest || {};
-    return {gpus: latest.gpus || [], models: latest.gpu_models || [], procs: latest.gpu_procs || []};
+    return {gpus: displayGPUs(latest, latest.gpus || []), models: latest.gpu_models || [], procs: latest.gpu_procs || []};
   });
   const blocks = nodes.map((node, i) => {
     const throttled = entries[i].gpus.filter(g => g.throttle && g.throttle.length);
@@ -1509,7 +1526,7 @@ async function refresh() {
     if (model !== 'all') renderGPUs(last);
     // The GPU cards follow the model view: in single-model mode they cover
     // only the GPUs the model uses, like the GPU table below them.
-    const cardGpus = model === 'all' ? (last.gpus || []) : visibleGPUs(last, model);
+    const cardGpus = displayGPUs(last, visibleGPUs(last, model));
     let vramUsed = 0, vramTotal = 0, utilSum = 0, tempSum = 0, powerSum = 0;
     for (const g of cardGpus) {
       vramUsed += g.vram_used_mb; vramTotal += g.vram_total_mb;
@@ -1523,7 +1540,7 @@ async function refresh() {
     }
     if (vramTotal > 0) {
       setValue('gpu_mem', ((vramUsed / vramTotal) * 100).toFixed(0));
-      setText(document.getElementById('gpu_mem_gb'), `${(vramUsed / 1024).toFixed(1)} / ${(vramTotal / 1024).toFixed(1)} GB`);
+      setText(document.getElementById('gpu_mem_gb'), `${(vramUsed / 1024).toFixed(1)} / ${(vramTotal / 1024).toFixed(1)} GiB${cardGpus.some(g => g.shared) ? ' shared' : ''}`);
       setCardLevel('gpu_mem', (vramUsed / vramTotal) * 100, 80, 92);
     } else {
       setValue('gpu_mem', '–');

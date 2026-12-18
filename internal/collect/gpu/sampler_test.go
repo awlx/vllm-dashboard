@@ -19,6 +19,12 @@ func TestParseNvidiaSMI(t *testing.T) {
 		gpus []sample.GPUStat
 	}{
 		{
+			"unified memory with unavailable memory utilization",
+			"0, GPU-0, NVIDIA GB10, N/A, N/A, 95, [N/A], 77, 59.7, 2450\n",
+			[4]float64{95, 77, 59.7, 2450},
+			[]sample.GPUStat{{Vendor: "nvidia", Index: 0, UUID: "GPU-0", Name: "NVIDIA GB10", UtilPct: 95, MemUtilUnavailable: true, TempC: 77, PowerW: 59.7, ClockMHz: 2450}},
+		},
+		{
 			"one GPU",
 			"0, GPU-uuid-0, NVIDIA A100 80GB, 51200, 81920, 45, 61, 61, 250.5, 1980\n",
 			[4]float64{45, 61, 250.5, 1980},

@@ -45,17 +45,18 @@ type Sample struct {
 
 // GPUStat is the hardware state of one GPU.
 type GPUStat struct {
-	Index       int     `json:"index"`
-	UUID        string  `json:"-"`
-	Name        string  `json:"name,omitempty"`
-	Vendor      string  `json:"vendor,omitempty"`
-	VRAMUsedMB  float64 `json:"vram_used_mb"`
-	VRAMTotalMB float64 `json:"vram_total_mb"`
-	UtilPct     float64 `json:"util_pct"`
-	MemUtilPct  float64 `json:"mem_util_pct"`
-	TempC       float64 `json:"temp_c"`
-	PowerW      float64 `json:"power_w"`
-	ClockMHz    float64 `json:"clock_mhz"`
+	Index              int     `json:"index"`
+	UUID               string  `json:"-"`
+	Name               string  `json:"name,omitempty"`
+	Vendor             string  `json:"vendor,omitempty"`
+	VRAMUsedMB         float64 `json:"vram_used_mb"`
+	VRAMTotalMB        float64 `json:"vram_total_mb"`
+	UtilPct            float64 `json:"util_pct"`
+	MemUtilPct         float64 `json:"mem_util_pct"`
+	MemUtilUnavailable bool    `json:"mem_util_unavailable,omitempty"`
+	TempC              float64 `json:"temp_c"`
+	PowerW             float64 `json:"power_w"`
+	ClockMHz           float64 `json:"clock_mhz"`
 
 	// Diagnostic fields. Zero or empty means the GPU tool did not report
 	// them: a passively cooled card has no fan speed, and amd-smi reports no
