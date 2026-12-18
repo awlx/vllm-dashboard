@@ -31,6 +31,10 @@ func TestParseCmdline(t *testing.T) {
 			Server{Host: "127.0.0.1", Port: "8003", Model: "org/m"}, true},
 		{"tensorfold", []string{"/usr/local/bin/tensorfold", "serve", "org/m", "--port", "8004"},
 			Server{Host: "127.0.0.1", Port: "8004", Model: "org/m"}, true},
+		{"tensorfold equals", []string{"tensorfold", "serve", "org/m", "--name=chat"},
+			Server{Host: "127.0.0.1", Port: "8000", Model: "org/m", ServedName: "chat"}, true},
+		{"vllm ignores name", []string{"vllm", "serve", "org/m", "--name=other"},
+			Server{Host: "127.0.0.1", Port: "8000", Model: "org/m"}, true},
 		{"ipv6 any", []string{"vllm", "serve", "m", "--host", "::"},
 			Server{Host: "127.0.0.1", Port: "8000", Model: "m"}, true},
 		{"shell wrapper", []string{"bash", "-lc", "vllm serve org/m --port 8000"}, Server{}, false},
@@ -43,6 +47,20 @@ func TestParseCmdline(t *testing.T) {
 		if ok != testcase.ok || got != testcase.want {
 			t.Errorf("%s: ParseCmdline = %+v, %v; want %+v, %v", testcase.name, got, ok, testcase.want, testcase.ok)
 		}
+	}
+}
+
+func TestTensorFoldNameWithoutModelLookup(t *testing.T) {
+	server, ok := ParseCmdline([]string{"/bin/tensorfold-native", "serve", "/models/packed", "--name", "chat.v2"})
+	if !ok {
+		t.Fatal("TensorFold server not detected")
+	}
+	models := NameModels([]config.Model{server.ModelConfig()}, func(string) string {
+		t.Fatal("unexpected /v1/models lookup")
+		return ""
+	})
+	if models[0].Name != "chat.v2" || models[0].Key != "chat-v2" {
+		t.Errorf("got name %q and key %q", models[0].Name, models[0].Key)
 	}
 }
 

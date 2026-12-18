@@ -35,7 +35,8 @@ type Server struct {
 // ParseCmdline returns the server that args start. The second value is
 // false if args do not start a vLLM or TensorFold API server.
 func ParseCmdline(args []string) (Server, bool) {
-	if !IsServer(args) {
+	ok, tensorfold := serverKind(args)
+	if !ok {
 		return Server{}, false
 	}
 	server := Server{
@@ -43,6 +44,9 @@ func ParseCmdline(args []string) (Server, bool) {
 		Port:       FlagValue(args, "--port"),
 		ServedName: FlagValue(args, "--served-model-name"),
 		Model:      FlagValue(args, "--model"),
+	}
+	if tensorfold && server.ServedName == "" {
+		server.ServedName = FlagValue(args, "--name")
 	}
 	if server.Model == "" {
 		server.Model = positionalModel(args)
@@ -73,6 +77,11 @@ func positionalModel(args []string) string {
 // `tensorfold serve`, and `python -m tensorfold... server`. A shell wrapper
 // has the whole command in one argument and does not match.
 func IsServer(args []string) bool {
+	ok, _ := serverKind(args)
+	return ok
+}
+
+func serverKind(args []string) (ok, tensorfold bool) {
 	serve := false
 	for _, arg := range args {
 		if arg == "serve" {
@@ -86,16 +95,16 @@ func IsServer(args []string) bool {
 		base := filepath.Base(arg)
 		switch {
 		case strings.HasPrefix(arg, "vllm.entrypoints.") && strings.Contains(arg, "api_server"):
-			return true
+			return true, false
 		case strings.HasPrefix(arg, "vllm.entrypoints") && serve:
-			return true
+			return true, false
 		case base == "vllm" && serve:
-			return true
+			return true, false
 		case strings.HasPrefix(base, "tensorfold") && (serve || strings.Contains(base, "server")):
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, false
 }
 
 // FlagValue reads "--flag value" and "--flag=value". It also accepts the
@@ -263,7 +272,7 @@ func (s Server) ModelConfig() config.Model {
 	}
 	model.Discovered = true
 	model.Identity = s.ServedName + "\x00" + s.Model
-	// Without --served-model-name, the served name from /v1/models is better.
+	// Prefer /v1/models only when the command line has no served name.
 	model.KeyAuto = s.ServedName == ""
 	model.NameAuto = s.ServedName == ""
 	return model
