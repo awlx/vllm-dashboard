@@ -1385,7 +1385,8 @@ function gpuTableHTML(gpus, models, procs, scope) {
     if (remaining > 0) allocations.push({model: 'other', mb: remaining});
     const segments = allocations.map(m => {
       const width = g.vram_total_mb > 0 ? (m.mb / g.vram_total_mb) * 100 : 0;
-      return `<span class="vram-seg" style="width:${Math.min(100, Math.max(0, width)).toFixed(2)}%;background:${modelColor(m.model)}" title="${esc(modelName(m.model))}: ${(m.mb / 1024).toFixed(1)} GiB"></span>`;
+      const detail = m.extraMB ? ` (estimate: ${(m.driverMB / 1024).toFixed(1)} GiB GPU + ${(m.extraMB / 1024).toFixed(1)} GiB anonymous RAM)` : '';
+      return `<span class="vram-seg" style="width:${Math.min(100, Math.max(0, width)).toFixed(2)}%;background:${modelColor(m.model)}" title="${esc(modelName(m.model))}: ${(m.mb / 1024).toFixed(1)} GiB${detail}"></span>`;
     }).join('');
     const power = g.power_limit_w > 0
       ? `${g.power_w.toFixed(1)} / ${g.power_limit_w.toFixed(0)} W`
@@ -1421,10 +1422,12 @@ function displayGPUs(sample, gpus) {
 // listed GPUs, plus the memory that belongs to no known model.
 function gpuLegendHTML(entries) {
   const totals = new Map();
+  const estimated = new Set();
   for (const {gpus, models} of entries) {
     for (const m of models || []) {
       if (m.mb <= 0 || !m.model || m.model === 'other') continue;
       totals.set(m.model, (totals.get(m.model) || 0) + m.mb);
+      if (m.extraMB) estimated.add(m.model);
     }
     const attributed = new Map();
     for (const m of models || []) {
@@ -1439,7 +1442,7 @@ function gpuLegendHTML(entries) {
   const items = [...totals.entries()]
     .filter(([, mb]) => (mb / 1024).toFixed(1) !== '0.0')
     .sort((a, b) => (a[0] === 'other' ? 1 : 0) - (b[0] === 'other' ? 1 : 0) || b[1] - a[1])
-    .map(([model, mb]) => `<span class="gpu-legend-item"><span class="gpu-legend-dot" style="background:${modelColor(model)}"></span>${esc(modelName(model))} <span class="legend-value">${(mb / 1024).toFixed(1)} GiB</span></span>`);
+    .map(([model, mb]) => `<span class="gpu-legend-item"><span class="gpu-legend-dot" style="background:${modelColor(model)}"></span>${esc(modelName(model))} <span class="legend-value">${estimated.has(model) ? '≈' : ''}${(mb / 1024).toFixed(1)} GiB</span></span>`);
   if (!items.length) return '';
   return `<div class="gpu-legend">${items.join('')}</div>`;
 }
@@ -1456,13 +1459,17 @@ function visibleGPUs(last, model) {
   return gpus.filter(g => used.has(g.index));
 }
 
-// Renders the GPU panel of the selected model: only the GPUs the model uses.
-// Without model attribution data all GPUs stay visible.
+// Bound process RAM estimates by the host usage left after all driver allocations.
 function scopedAllocations(sample, nodeKey) {
-  return (sample.gpu_models || []).map(m => {
+  const rows = sample.gpu_models || [];
+  const anon = rows.reduce((sum, m) => sum + (m.anon_mb || 0), 0);
+  const available = sample.mem_used_gb * 1024 - rows.reduce((sum, m) => sum + m.mb, 0);
+  const scale = anon > 0 && available > 0 && sample.mem_total_gb > 0 ? Math.min(1, available / anon) : 0;
+  return rows.map(m => {
     if (!m.model || m.model === 'other') return m;
     const model = overviewData.find(item => item.node_key === nodeKey && localKeyOf(item.key) === m.model);
-    return model ? { ...m, model: model.key } : m;
+    const extraMB = (m.anon_mb || 0) * scale;
+    return { ...m, model: model?.key || m.model, driverMB: m.mb, extraMB, mb: m.mb + extraMB };
   });
 }
 

@@ -19,6 +19,9 @@ the host. One Go binary monitors one node or a fleet of nodes.
   their engine utilization. In
   the single-model view the table shows only the GPUs that model uses.
   On GB10, Shared RAM shows host memory use, including CPU and GPU allocations.
+  The ≈ symbol marks an estimate. It adds anonymous resident RAM of model
+  processes to driver memory, up to the available share of used RAM. These
+  counters can overlap. Hover over a bar segment to see the split.
   If a server name changes, the collector can match it by a unique local port.
   Model colours match the KV cache chart. Other memory is grey.
   A dash means the reading is unavailable. Power lines are dashed.

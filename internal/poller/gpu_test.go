@@ -32,6 +32,31 @@ func TestAttributeGPUModels(t *testing.T) {
 	}
 }
 
+func TestSharedModelMemory(t *testing.T) {
+	reading := gpu.Reading{
+		GPUs: []sample.GPUStat{{Name: "NVIDIA GB10", UUID: "GPU-a"}},
+		Procs: []gpu.ProcMem{
+			{PID: 7, UUID: "GPU-a", MB: 14000},
+			{PID: 7, UUID: "GPU-a", MB: 4000},
+			{PID: 8, UUID: "GPU-a", MB: 100},
+		},
+	}
+	keys := map[int]string{7: "model", 8: process.OtherModel}
+	calls := 0
+	read := func(pid int) (float64, error) {
+		calls++
+		return 90000, nil
+	}
+	got := modelMemory(reading, keys, read)
+	if calls != 1 || got[0].MB != 18000 || got[0].AnonMB != 90000 || got[1].AnonMB != 0 {
+		t.Fatalf("calls=%d, memory=%+v", calls, got)
+	}
+	reading.GPUs[0].VRAMTotalMB = 24000
+	if got := modelMemory(reading, keys, read); calls != 1 || got[0].AnonMB != 0 {
+		t.Fatalf("unexpected host memory on dedicated GPU: %+v", got)
+	}
+}
+
 func TestAttributeGPUProcs(t *testing.T) {
 	sm := 93.0
 	reading := gpu.Reading{
