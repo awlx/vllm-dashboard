@@ -617,12 +617,12 @@ Labels: `node`, `node_key`, `model`, `model_key`.
 | `vllm_dashboard_model_prompt_cache_evicted_tokens_total` | counter | Prompt tokens computed again because of eviction |
 | `vllm_dashboard_model_prompt_tokens_cached_total` | counter | Prompt tokens restored from cache |
 | `vllm_dashboard_model_prefill_seconds_total` | counter | Sum of request prefill times |
-| `vllm_dashboard_model_prompt_cache_evictions_total` | counter | States evicted from memory (`/stats`) |
-| `vllm_dashboard_model_disk_cache_evictions_total` | counter | States evicted from disk (`/stats`) |
-| `vllm_dashboard_model_disk_cache_held_bytes` | gauge | Disk space in use (`/stats`) |
-| `vllm_dashboard_model_disk_cache_capacity_bytes` | gauge | Disk cache limit (`/stats`) |
-| `vllm_dashboard_model_disk_cache_written_bytes_total` | counter | Disk cache bytes written (`/stats`) |
-| `vllm_dashboard_model_disk_cache_read_bytes_total` | counter | Disk cache bytes read (`/stats`) |
+| `vllm_dashboard_model_prompt_cache_evictions_total` | counter | States evicted from memory |
+| `vllm_dashboard_model_disk_cache_evictions_total` | counter | States evicted from disk |
+| `vllm_dashboard_model_disk_cache_held_bytes` | gauge | Disk space in use |
+| `vllm_dashboard_model_disk_cache_capacity_bytes` | gauge | Disk cache limit |
+| `vllm_dashboard_model_disk_cache_written_bytes_total` | counter | Disk cache bytes written |
+| `vllm_dashboard_model_disk_cache_read_bytes_total` | counter | Disk cache bytes read |
 | `vllm_dashboard_model_speculative_acceptance_ratio` | gauge | Speculative acceptance ratio over the last poll interval |
 | `vllm_dashboard_model_prompt_tokens_total` | counter | Engine prompt tokens; resets when the engine restarts |
 | `vllm_dashboard_model_generation_tokens_total` | counter | Engine generated tokens; resets when the engine restarts |
@@ -634,7 +634,11 @@ TensorFold reports the effects of eviction on `/metrics`. Count only the
 The two Grafana panels show rolling 24-hour increases from available samples.
 Missing series mean unavailable data, not zero events.
 
-Enable `tensorfold_stats` only if the agent can read the sibling `/stats`
+The agent reads state evictions and disk usage directly from `/metrics`
+when TensorFold exports `tensorfold:prompt_cache_evictions_total` and
+`tensorfold:disk_cache_*`. Leave `tensorfold_stats` off in this case.
+
+For engines without these series, enable `tensorfold_stats` only if the agent can read the sibling `/stats`
 endpoint. TensorFold requires `--dashboard` for this route. `--metrics-open`
 does not grant access. Keep access controls in place. A failed stats read
 leaves the other metrics available. Disk writes are not evicted bytes.

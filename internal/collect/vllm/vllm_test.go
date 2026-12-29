@@ -76,6 +76,12 @@ tensorfold:prefix_cache_queries_total 4000
 tensorfold:prefix_cache_hits_total 3200
 tensorfold:prompt_cache_bytes 2147483648
 tensorfold:prompt_cache_states 3
+tensorfold:prompt_cache_evictions_total 4
+tensorfold:disk_cache_evictions_total 0
+tensorfold:disk_cache_held_bytes 128
+tensorfold:disk_cache_capacity_bytes 256
+tensorfold:disk_cache_written_bytes_total 320
+tensorfold:disk_cache_read_bytes_total 42
 tensorfold:prompt_cache_lookups_total{reason="cold"} 98
 tensorfold:prompt_cache_lookups_total{reason="evicted"} 2
 tensorfold:prompt_cache_lost_tokens_total{reason="evicted"} 0
@@ -113,6 +119,12 @@ tensorfold:preemptions_total 1
 		"vllm:prefix_cache_hits_total":                      3200,
 		"tensorfold:prompt_cache_bytes":                     2147483648,
 		"tensorfold:prompt_cache_states":                    3,
+		"tensorfold:prompt_cache_evictions":                 4,
+		"tensorfold:disk_evictions":                         0,
+		"tensorfold:disk_held_bytes":                        128,
+		"tensorfold:disk_cap_bytes":                         256,
+		"tensorfold:disk_written_bytes":                     320,
+		"tensorfold:disk_read_bytes":                        42,
 		"tensorfold:prompt_cache_lookups_total:evicted":     2,
 		"tensorfold:prompt_cache_lost_tokens_total:evicted": 0,
 		"tensorfold:prompt_tokens_cached_total":             3200,

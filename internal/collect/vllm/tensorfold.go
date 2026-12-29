@@ -51,6 +51,18 @@ func normalizeTensorFoldMetrics(raw map[string]float64) (map[string]float64, err
 }
 
 func copyTensorFoldCache(metrics, raw map[string]float64) {
+	for source, target := range map[string]string{
+		"prompt_cache_evictions_total":   "prompt_cache_evictions",
+		"disk_cache_evictions_total":     "disk_evictions",
+		"disk_cache_held_bytes":          "disk_held_bytes",
+		"disk_cache_capacity_bytes":      "disk_cap_bytes",
+		"disk_cache_written_bytes_total": "disk_written_bytes",
+		"disk_cache_read_bytes_total":    "disk_read_bytes",
+	} {
+		if value, ok := raw["tensorfold:"+source]; ok && value >= 0 {
+			metrics["tensorfold:"+target] = value
+		}
+	}
 	for _, name := range []string{
 		"tensorfold:prompt_cache_bytes", "tensorfold:prompt_cache_states",
 		"tensorfold:prompt_cache_lookups_total:evicted", "tensorfold:prompt_cache_lost_tokens_total:evicted",
