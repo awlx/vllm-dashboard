@@ -113,6 +113,7 @@ func (p *Poller) Poll() {
 		GPUModels:   attributeGPUModels(gpuReading, attributeGPUProcModels(gpuReading, p.store.Models())),
 		GPUProcs:    attributeGPUProcs(gpuReading),
 		CPUClockMHz: cpuClock,
+		CPUTempC:    host.CPUTemperature(),
 		MemUsedGB:   memUsedGB, MemTotalGB: memTotalGB, MemUsedPct: memUsedPct,
 	}
 
@@ -245,6 +246,11 @@ func modelMemory(reading gpu.Reading, keys map[int]string, anonymousMB func(int)
 
 func (p *Poller) pollModel(model config.Model, shared sample.Sample, now time.Time) {
 	metrics, cache, err := vllm.Scrape(model.MetricsURL)
+	if err == nil && model.TensorFoldStats {
+		if statsErr := vllm.AddTensorFoldStats(model.MetricsURL, metrics); statsErr != nil {
+			log.Printf("%s TensorFold stats unavailable: %v", model.Key, statsErr)
+		}
+	}
 	if err == nil && !p.store.LastPollSuccess(model.Key) {
 		// The engine came back, maybe with a new process or model.
 		p.procs.Invalidate(model.Key)
@@ -289,6 +295,22 @@ func recordScrape(state *store.ModelState, model config.Model, identity sample.S
 		}
 		s.PromptCacheGB = metrics["tensorfold:prompt_cache_bytes"] / (1 << 30)
 		s.PromptCacheStates = metrics["tensorfold:prompt_cache_states"]
+		optional := func(key string) *float64 {
+			if value, ok := metrics["tensorfold:"+key]; ok {
+				return &value
+			}
+			return nil
+		}
+		s.CacheEvictionMisses = optional("prompt_cache_lookups_total:evicted")
+		s.CacheLostTokens = optional("prompt_cache_lost_tokens_total:evicted")
+		s.CachedPromptTokens = optional("prompt_tokens_cached_total")
+		s.PrefillSeconds = optional("request_prefill_seconds_sum")
+		s.CacheEvictions = optional("prompt_cache_evictions")
+		s.DiskEvictions = optional("disk_evictions")
+		s.DiskHeldBytes = optional("disk_held_bytes")
+		s.DiskCapBytes = optional("disk_cap_bytes")
+		s.DiskWrittenBytes = optional("disk_written_bytes")
+		s.DiskReadBytes = optional("disk_read_bytes")
 
 		promptTok := metrics["vllm:prompt_tokens_total"]
 		genTok := metrics["vllm:generation_tokens_total"]

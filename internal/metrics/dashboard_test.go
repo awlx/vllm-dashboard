@@ -26,6 +26,8 @@ func exportedLabels(t *testing.T) map[string]map[string]bool {
 	t.Helper()
 	now := time.Now()
 	full := sample.Sample{
+		CPUTempC:            new(45.0),
+		CacheEvictionMisses: new(1.0), CacheLostTokens: new(20.0),
 		Time: now.UnixMilli(), Running: 1, Waiting: 1, KVCachePct: 1, PromptTokPerSec: 1, GenTokPerSec: 1,
 		ReqPerSec: 1, TTFTMs: 1, InterTokenMs: 1, E2ELatencyMs: 1, PrefixCacheHitPct: 1, SpecAcceptPct: 1,
 		CPUUtilPct: 1, CPUClockMHz: 1, GPUUtilPct: 1, GPUTempC: 1, GPUPowerW: 1, GPUClockMHz: 1,

@@ -41,17 +41,69 @@ func normalizeTensorFoldMetrics(raw map[string]float64) (map[string]float64, err
 			metrics["vllm:"+target] = value
 		}
 	}
-	for _, name := range []string{"tensorfold:prompt_cache_bytes", "tensorfold:prompt_cache_states"} {
-		if value, ok := raw[name]; ok && value >= 0 {
-			metrics[name] = value
-		}
-	}
+	copyTensorFoldCache(metrics, raw)
 	total := raw["tensorfold:generation_tokens_total"] + raw["tensorfold:generation_tokens_running"]
 	if math.IsInf(total, 0) {
 		return nil, fmt.Errorf("native TensorFold generation counter overflow")
 	}
 	metrics["vllm:generation_tokens_total"] = total
 	return metrics, nil
+}
+
+func copyTensorFoldCache(metrics, raw map[string]float64) {
+	for _, name := range []string{
+		"tensorfold:prompt_cache_bytes", "tensorfold:prompt_cache_states",
+		"tensorfold:prompt_cache_lookups_total:evicted", "tensorfold:prompt_cache_lost_tokens_total:evicted",
+		"tensorfold:prompt_tokens_cached_total", "tensorfold:request_prefill_seconds_sum",
+	} {
+		if value, ok := raw[name]; ok && value >= 0 {
+			metrics[name] = value
+		}
+	}
+}
+
+// AddTensorFoldStats reads aggregate counters only. The native dashboard is optional.
+func AddTensorFoldStats(metricsURL string, metrics map[string]float64) error {
+	endpoint, err := url.Parse(metricsURL)
+	if err != nil || !strings.HasSuffix(endpoint.Path, "/metrics") {
+		return fmt.Errorf("metrics URL has no /metrics path")
+	}
+	endpoint.Path = strings.TrimSuffix(endpoint.Path, "/metrics") + "/stats"
+	endpoint.RawPath, endpoint.RawQuery = "", ""
+	client := http.Client{Timeout: 1500 * time.Millisecond, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(endpoint.String())
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("stats endpoint returned %s", resp.Status)
+	}
+	var data struct {
+		Prompt struct {
+			Evicted *uint64 `json:"evicted"`
+		} `json:"prompt_cache"`
+		Disk struct {
+			Evicted *uint64 `json:"evicted"`
+			Held    *uint64 `json:"held_bytes"`
+			Cap     *uint64 `json:"cap_bytes"`
+			Written *uint64 `json:"written_bytes"`
+			Read    *uint64 `json:"read_bytes"`
+		} `json:"disk"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&data); err != nil {
+		return err
+	}
+	for key, value := range map[string]*uint64{
+		"prompt_cache_evictions": data.Prompt.Evicted, "disk_evictions": data.Disk.Evicted,
+		"disk_held_bytes": data.Disk.Held, "disk_cap_bytes": data.Disk.Cap,
+		"disk_written_bytes": data.Disk.Written, "disk_read_bytes": data.Disk.Read,
+	} {
+		if value != nil {
+			metrics["tensorfold:"+key] = float64(*value)
+		}
+	}
+	return nil
 }
 
 type tensorfoldHealth struct {

@@ -27,20 +27,34 @@ type Sample struct {
 	PrefixCacheHitPct float64       `json:"prefix_cache_hit_pct"`
 	PromptCacheGB     float64       `json:"prompt_cache_gb"`
 	PromptCacheStates float64       `json:"prompt_cache_states"`
-	PreemptionsTotal  float64       `json:"preemptions_total"`
-	CompletedRequests float64       `json:"completed_requests"`
-	ReqPerSec         float64       `json:"req_per_sec"`
-	SpecAcceptPct     float64       `json:"spec_accept_pct"`
-	SpecMeanAccepted  float64       `json:"spec_mean_accepted"`
-	CPUUtilPct        float64       `json:"cpu_util_pct"`
-	CPUClockMHz       float64       `json:"cpu_clock_mhz"`
-	MemUsedPct        float64       `json:"mem_used_pct"`
-	MemUsedGB         float64       `json:"mem_used_gb"`
-	MemTotalGB        float64       `json:"mem_total_gb"`
-	NetRxMbps         float64       `json:"net_rx_mbps"`
-	NetTxMbps         float64       `json:"net_tx_mbps"`
-	PromptTokensCum   float64       `json:"-"`
-	GenTokensCum      float64       `json:"-"`
+
+	// Omit unavailable sensors and counters. A reported zero is a valid sample.
+	CacheEvictionMisses *float64 `json:"cache_eviction_misses,omitempty"`
+	CacheLostTokens     *float64 `json:"cache_lost_tokens,omitempty"`
+	CachedPromptTokens  *float64 `json:"cached_prompt_tokens,omitempty"`
+	PrefillSeconds      *float64 `json:"prefill_seconds,omitempty"`
+	CacheEvictions      *float64 `json:"cache_evictions,omitempty"`
+	DiskEvictions       *float64 `json:"disk_evictions,omitempty"`
+	DiskHeldBytes       *float64 `json:"disk_held_bytes,omitempty"`
+	DiskCapBytes        *float64 `json:"disk_cap_bytes,omitempty"`
+	DiskWrittenBytes    *float64 `json:"disk_written_bytes,omitempty"`
+	DiskReadBytes       *float64 `json:"disk_read_bytes,omitempty"`
+	CPUTempC            *float64 `json:"cpu_temp_c,omitempty"`
+
+	PreemptionsTotal  float64 `json:"preemptions_total"`
+	CompletedRequests float64 `json:"completed_requests"`
+	ReqPerSec         float64 `json:"req_per_sec"`
+	SpecAcceptPct     float64 `json:"spec_accept_pct"`
+	SpecMeanAccepted  float64 `json:"spec_mean_accepted"`
+	CPUUtilPct        float64 `json:"cpu_util_pct"`
+	CPUClockMHz       float64 `json:"cpu_clock_mhz"`
+	MemUsedPct        float64 `json:"mem_used_pct"`
+	MemUsedGB         float64 `json:"mem_used_gb"`
+	MemTotalGB        float64 `json:"mem_total_gb"`
+	NetRxMbps         float64 `json:"net_rx_mbps"`
+	NetTxMbps         float64 `json:"net_tx_mbps"`
+	PromptTokensCum   float64 `json:"-"`
+	GenTokensCum      float64 `json:"-"`
 }
 
 // GPUStat is the hardware state of one GPU.

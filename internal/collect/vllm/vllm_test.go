@@ -76,6 +76,12 @@ tensorfold:prefix_cache_queries_total 4000
 tensorfold:prefix_cache_hits_total 3200
 tensorfold:prompt_cache_bytes 2147483648
 tensorfold:prompt_cache_states 3
+tensorfold:prompt_cache_lookups_total{reason="cold"} 98
+tensorfold:prompt_cache_lookups_total{reason="evicted"} 2
+tensorfold:prompt_cache_lost_tokens_total{reason="evicted"} 0
+tensorfold:prompt_cache_lost_tokens_total{reason="expired"} 900
+tensorfold:prompt_tokens_cached_total 3200
+tensorfold:request_prefill_seconds_sum 1.25
 tensorfold:spec_decode_num_draft_tokens_total 60
 tensorfold:spec_decode_num_accepted_tokens_total 42
 tensorfold:e2e_request_latency_seconds_sum 6
@@ -98,25 +104,29 @@ tensorfold:preemptions_total 1
 	defer server.Close()
 
 	want := map[string]float64{
-		"vllm:prompt_tokens_total":                   4000,
-		"vllm:generation_tokens_total":               1030,
-		"vllm:num_requests_running":                  2,
-		"vllm:num_requests_waiting":                  1,
-		"vllm:kv_cache_usage_perc":                   0.75,
-		"vllm:prefix_cache_queries_total":            4000,
-		"vllm:prefix_cache_hits_total":               3200,
-		"tensorfold:prompt_cache_bytes":              2147483648,
-		"tensorfold:prompt_cache_states":             3,
-		"vllm:spec_decode_num_draft_tokens_total":    60,
-		"vllm:spec_decode_num_accepted_tokens_total": 42,
-		"vllm:e2e_request_latency_seconds_sum":       6,
-		"vllm:e2e_request_latency_seconds_count":     3,
-		"vllm:request_success_total":                 3,
-		"vllm:time_to_first_token_seconds_sum":       0.6,
-		"vllm:time_to_first_token_seconds_count":     3,
-		"vllm:inter_token_latency_seconds_sum":       0.12,
-		"vllm:inter_token_latency_seconds_count":     3,
-		"vllm:num_preemptions_total":                 1,
+		"vllm:prompt_tokens_total":                          4000,
+		"vllm:generation_tokens_total":                      1030,
+		"vllm:num_requests_running":                         2,
+		"vllm:num_requests_waiting":                         1,
+		"vllm:kv_cache_usage_perc":                          0.75,
+		"vllm:prefix_cache_queries_total":                   4000,
+		"vllm:prefix_cache_hits_total":                      3200,
+		"tensorfold:prompt_cache_bytes":                     2147483648,
+		"tensorfold:prompt_cache_states":                    3,
+		"tensorfold:prompt_cache_lookups_total:evicted":     2,
+		"tensorfold:prompt_cache_lost_tokens_total:evicted": 0,
+		"tensorfold:prompt_tokens_cached_total":             3200,
+		"tensorfold:request_prefill_seconds_sum":            1.25,
+		"vllm:spec_decode_num_draft_tokens_total":           60,
+		"vllm:spec_decode_num_accepted_tokens_total":        42,
+		"vllm:e2e_request_latency_seconds_sum":              6,
+		"vllm:e2e_request_latency_seconds_count":            3,
+		"vllm:request_success_total":                        3,
+		"vllm:time_to_first_token_seconds_sum":              0.6,
+		"vllm:time_to_first_token_seconds_count":            3,
+		"vllm:inter_token_latency_seconds_sum":              0.12,
+		"vllm:inter_token_latency_seconds_count":            3,
+		"vllm:num_preemptions_total":                        1,
 	}
 	metrics, _, err := Scrape(server.URL + "/metrics")
 	if err != nil || !reflect.DeepEqual(metrics, want) || healthCalls != 0 {
@@ -128,6 +138,28 @@ tensorfold:preemptions_total 1
 	metrics, _, err = Scrape(server.URL + "/metrics")
 	if err != nil || metrics["vllm:generation_tokens_total"] != 1030 {
 		t.Fatalf("finished stream double-counted: %v %v", metrics, err)
+	}
+}
+
+func TestTensorFoldStatsOptional(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/model/stats" {
+			http.Error(w, "disabled", http.StatusForbidden)
+			return
+		}
+		io.WriteString(w, `{"prompt_cache":{"evicted":4,"entries":[{"id":"private"}]},"disk":{"evicted":0,"held_bytes":128,"cap_bytes":512}}`)
+	}))
+	defer server.Close()
+	m := map[string]float64{"vllm:prompt_tokens_total": 80}
+	if err := AddTensorFoldStats(server.URL+"/metrics", m); err == nil || len(m) != 1 {
+		t.Fatal("denied stats changed the scrape or returned success")
+	}
+	if err := AddTensorFoldStats(server.URL+"/model/metrics", m); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]float64{"vllm:prompt_tokens_total": 80, "tensorfold:prompt_cache_evictions": 4, "tensorfold:disk_evictions": 0, "tensorfold:disk_held_bytes": 128, "tensorfold:disk_cap_bytes": 512}
+	if !reflect.DeepEqual(m, want) {
+		t.Fatalf("wrong aggregate fields: %v", m)
 	}
 }
 

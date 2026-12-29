@@ -1707,13 +1707,15 @@ async function refreshOverview() {
     const nodes = [...new Map(overviewData.map(model => [model.node_key, model])).values()];
     setHTML(document.getElementById('node-overview'), nodes.map(node => {
       const latest = node.latest || {};
+      const useCPU = !latest.gpu_temp_c && Number.isFinite(latest.cpu_temp_c);
+      const temperature = useCPU ? latest.cpu_temp_c : latest.gpu_temp_c;
       return `<div class="model-card">
         <div class="model-identity">
           <div class="model-name">${esc(node.node_name)}</div>
           <div class="model-status"><span class="status-dot ${node.online ? 'online' : ''}"></span>${node.online ? 'Online' : 'Offline'}${node.info && node.info.kernel_version ? ` · kernel ${esc(node.info.kernel_version)}` : ''}</div>
         </div>
         <div class="model-stat"><div class="k">GPU</div><div class="v">${(latest.gpu_util_pct || 0).toFixed(0)}%</div></div>
-        <div class="model-stat"><div class="k">Temperature</div><div class="v">${(latest.gpu_temp_c || 0).toFixed(0)}°C</div></div>
+        <div class="model-stat"><div class="k">${useCPU ? 'CPU' : 'GPU'} temperature</div><div class="v">${temperature || useCPU ? temperature.toFixed(0) + '°C' : '–'}</div></div>
         <div class="model-stat"><div class="k">Power</div><div class="v">${(latest.gpu_power_w || 0).toFixed(1)} W</div></div>
         <div class="model-stat"><div class="k">CPU / Memory</div><div class="v">${(latest.cpu_util_pct || 0).toFixed(0)}% / ${(latest.mem_used_pct || 0).toFixed(0)}%</div></div>
       </div>`;

@@ -12,6 +12,40 @@ import (
 
 var KernelVersionRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$`)
 
+// CPUTemperature returns the hottest reported CPU package, not an ACPI or radio sensor.
+func CPUTemperature() *float64 {
+	return cpuTemperature("/sys/class/thermal")
+}
+
+func cpuTemperature(root string) *float64 {
+	zones, _ := filepath.Glob(filepath.Join(root, "thermal_zone*"))
+	var hottest *float64
+	for _, zone := range zones {
+		kind, err := os.ReadFile(filepath.Join(zone, "type"))
+		if err != nil {
+			continue
+		}
+		switch strings.TrimSpace(string(kind)) {
+		case "x86_pkg_temp", "cpu-thermal", "cpu_thermal":
+		default:
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(zone, "temp"))
+		if err != nil {
+			continue
+		}
+		milli, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || milli < -40000 || milli > 150000 {
+			continue
+		}
+		c := float64(milli) / 1000
+		if hottest == nil || c > *hottest {
+			hottest = &c
+		}
+	}
+	return hottest
+}
+
 func parseKernelVersion(release string) string {
 	release = strings.TrimSpace(release)
 	if !KernelVersionRe.MatchString(release) {

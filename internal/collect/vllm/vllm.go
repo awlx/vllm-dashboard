@@ -131,6 +131,12 @@ func Scrape(metricsURL string) (map[string]float64, CacheConfig, error) {
 			continue
 		}
 		name := m[1]
+		if name == "tensorfold:prompt_cache_lookups_total" || name == "tensorfold:prompt_cache_lost_tokens_total" {
+			if parsePrometheusLabels(m[2])["reason"] != "evicted" {
+				continue
+			}
+			name += ":evicted"
+		}
 		// The config info gauges carry their data in the labels; their value
 		// is always 1 and would only add noise to the numeric series.
 		if name == "vllm:cache_config_info" || name == "vllm:kv_offload_config_info" {
@@ -172,6 +178,7 @@ func Scrape(metricsURL string) (map[string]float64, CacheConfig, error) {
 	}
 	if tensorfold {
 		// TensorFold /metrics counts only finished requests; /health adds running replies.
+		copyTensorFoldCache(metrics, tensorfoldMetrics)
 		health, err := tensorfoldHealthCounters(metricsURL)
 		if err != nil {
 			return nil, CacheConfig{}, fmt.Errorf("tensorfold health: %w", err)

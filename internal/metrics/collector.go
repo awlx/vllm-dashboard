@@ -19,6 +19,7 @@ func telemetryDesc(name, help string, model bool) *prometheus.Desc {
 
 var (
 	nodeUpDesc       = telemetryDesc("node_up", "Whether local data or the peer telemetry transport is available; independent of sample freshness.", false)
+	cpuTempDesc      = telemetryDesc("node_cpu_temperature_celsius", "Hottest CPU thermal zone in degrees Celsius.", false)
 	nodeSampleDesc   = telemetryDesc("node_sample_timestamp_seconds", "Unix timestamp of the latest host sample, including stale samples.", false)
 	nodeInfoDesc     = prometheus.NewDesc("vllm_dashboard_node_info", "Static node metadata; always 1.", []string{"node", "node_key", "kernel_version"}, nil)
 	modelUpDesc      = telemetryDesc("model_up", "Whether the latest model poll succeeded and its sample and last success are fresh.", true)
@@ -63,6 +64,23 @@ var modelGauges = []sampleGauge{
 	modelGauge("prompt_cache_bytes", "Memory held by retained prompt states (TensorFold).", func(s sample.Sample) float64 { return s.PromptCacheGB * (1 << 30) }),
 	modelGauge("prompt_cache_states", "Retained prompt states (TensorFold).", func(s sample.Sample) float64 { return s.PromptCacheStates }),
 	modelGauge("speculative_acceptance_ratio", "Speculative token acceptance ratio over the last successful poll interval.", func(s sample.Sample) float64 { return s.SpecAcceptPct / 100 }),
+}
+
+var cacheMetrics = []struct {
+	desc  *prometheus.Desc
+	kind  prometheus.ValueType
+	value func(sample.Sample) *float64
+}{
+	{telemetryDesc("model_prompt_cache_eviction_misses_total", "Finished requests whose prefix reuse stopped because of eviction.", true), prometheus.CounterValue, func(s sample.Sample) *float64 { return s.CacheEvictionMisses }},
+	{telemetryDesc("model_prompt_cache_evicted_tokens_total", "Prompt tokens computed again because of eviction.", true), prometheus.CounterValue, func(s sample.Sample) *float64 { return s.CacheLostTokens }},
+	{telemetryDesc("model_prompt_tokens_cached_total", "Prompt tokens restored from cache.", true), prometheus.CounterValue, func(s sample.Sample) *float64 { return s.CachedPromptTokens }},
+	{telemetryDesc("model_prefill_seconds_total", "Cumulative request prefill time in seconds.", true), prometheus.CounterValue, func(s sample.Sample) *float64 { return s.PrefillSeconds }},
+	{telemetryDesc("model_prompt_cache_evictions_total", "Prompt states evicted from memory.", true), prometheus.CounterValue, func(s sample.Sample) *float64 { return s.CacheEvictions }},
+	{telemetryDesc("model_disk_cache_evictions_total", "Prompt states evicted from disk.", true), prometheus.CounterValue, func(s sample.Sample) *float64 { return s.DiskEvictions }},
+	{telemetryDesc("model_disk_cache_held_bytes", "Disk cache space in use.", true), prometheus.GaugeValue, func(s sample.Sample) *float64 { return s.DiskHeldBytes }},
+	{telemetryDesc("model_disk_cache_capacity_bytes", "Disk cache capacity.", true), prometheus.GaugeValue, func(s sample.Sample) *float64 { return s.DiskCapBytes }},
+	{telemetryDesc("model_disk_cache_written_bytes_total", "Bytes written to the disk cache.", true), prometheus.CounterValue, func(s sample.Sample) *float64 { return s.DiskWrittenBytes }},
+	{telemetryDesc("model_disk_cache_read_bytes_total", "Bytes read from the disk cache.", true), prometheus.CounterValue, func(s sample.Sample) *float64 { return s.DiskReadBytes }},
 }
 
 var hostGauges = []sampleGauge{
@@ -113,6 +131,10 @@ type telemetryCollector struct {
 }
 
 func (c *telemetryCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- cpuTempDesc
+	for _, metric := range cacheMetrics {
+		ch <- metric.desc
+	}
 	for _, desc := range []*prometheus.Desc{nodeUpDesc, nodeSampleDesc, nodeInfoDesc, modelUpDesc, modelSuccessDesc, modelSampleDesc, gpuModelMemDesc, promptTokensDesc, genTokensDesc, completedDesc, preemptionsDesc} {
 		ch <- desc
 	}
@@ -157,6 +179,9 @@ func (c *telemetryCollector) Collect(ch chan<- prometheus.Metric) {
 			emitTelemetry(ch, nodeSampleDesc, prometheus.GaugeValue, float64(host.Time)/1000, nodeLabels...)
 		}
 		if freshTelemetryTimestamp(host.Time, c.now) {
+			if host.CPUTempC != nil {
+				emitTelemetry(ch, cpuTempDesc, prometheus.GaugeValue, *host.CPUTempC, nodeLabels...)
+			}
 			for _, gauge := range hostGauges {
 				emitTelemetry(ch, gauge.desc, prometheus.GaugeValue, gauge.value(host), nodeLabels...)
 			}
@@ -192,6 +217,11 @@ func (c *telemetryCollector) Collect(ch chan<- prometheus.Metric) {
 			}
 			for _, gauge := range modelGauges {
 				emitTelemetry(ch, gauge.desc, prometheus.GaugeValue, gauge.value(model.Latest), labels...)
+			}
+			for _, metric := range cacheMetrics {
+				if value := metric.value(model.Latest); value != nil {
+					emitTelemetry(ch, metric.desc, metric.kind, *value, labels...)
+				}
 			}
 			emitTelemetry(ch, promptTokensDesc, prometheus.CounterValue, model.Counters.PromptTokens, labels...)
 			emitTelemetry(ch, genTokensDesc, prometheus.CounterValue, model.Counters.GenerationTokens, labels...)

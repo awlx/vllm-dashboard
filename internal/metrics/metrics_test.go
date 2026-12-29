@@ -17,6 +17,9 @@ import (
 func TestTelemetryCollectorFreshnessAndUnits(t *testing.T) {
 	now := time.Now()
 	latest := sample.Sample{Time: now.UnixMilli(), Running: 3, KVCachePct: 50, TTFTMs: 250, MemUsedGB: 2, NetRxMbps: 8, GPUClockMHz: 1000}
+	latest.CPUTempC = new(41.5)
+	latest.CacheEvictionMisses = new(0.0)
+	latest.CacheLostTokens = new(2048.0)
 	collector := &telemetryCollector{now: now, nodes: []telemetryNode{{key: "node-a", up: true, snapshot: TelemetrySnapshot{
 		Host: latest,
 		Models: []ModelTelemetry{
@@ -35,9 +38,14 @@ func TestTelemetryCollectorFreshnessAndUnits(t *testing.T) {
 		"model_kv_cache_usage_ratio": 0.5, "model_ttft_average_seconds": 0.25,
 		"node_memory_used_bytes": 2 << 30, "node_network_receive_bytes_per_second": 1e6,
 		"node_gpu_clock_hertz": 1e9, "model_prompt_tokens_total": 123,
+		"node_cpu_temperature_celsius": 41.5, "model_prompt_cache_eviction_misses_total": 0,
+		"model_prompt_cache_evicted_tokens_total": 2048,
 	}
 	for _, family := range families {
 		name := strings.TrimPrefix(family.GetName(), "vllm_dashboard_")
+		if strings.HasPrefix(name, "model_disk_cache_") {
+			t.Fatalf("unavailable disk series exported: %s", name)
+		}
 		if name == "model_up" {
 			if len(family.Metric) != 3 {
 				t.Fatalf("expected availability for all models: %v", family)
