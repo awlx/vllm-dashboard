@@ -1054,7 +1054,7 @@
         },
         {
           "id": 12,
-          "title": "GPU temperature",
+          "title": "GPU and CPU temperature",
           "type": "timeseries",
           "gridPos": {
             "x": 12,
@@ -1069,8 +1069,13 @@
           "targets": [
             {
               "refId": "A",
-              "expr": "vllm_dashboard_node_gpu_temperature_celsius{job=\"$job\",instance=\"$instance\",node=~\"$node\"}",
-              "legendFormat": "{{node}}"
+              "expr": "vllm_dashboard_node_gpu_temperature_celsius{job=\"$job\",instance=\"$instance\",node=~\"$node\"} > 0",
+              "legendFormat": "{{node}} GPU"
+            },
+            {
+              "refId": "B",
+              "expr": "vllm_dashboard_node_cpu_temperature_celsius{job=\"$job\",instance=\"$instance\",node=~\"$node\"}",
+              "legendFormat": "{{node}} CPU"
             }
           ],
           "fieldConfig": {
@@ -1686,6 +1691,34 @@
           "expr": "sum by (model) (increase(vllm_dashboard_model_generation_tokens_total{job=\"$job\",instance=\"$instance\",node=~\"$node\",model=~\"$model\"}[$__range]))",
           "instant": true,
           "legendFormat": "{{model}}"
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "title": "Requests affected by eviction (rolling 24h)",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 59, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(vllm_dashboard_model_prompt_cache_eviction_misses_total{job=\"$job\",instance=\"$instance\",node=~\"$node\",model=~\"$model\"}[1d])",
+          "legendFormat": "{{node}} · {{model}}"
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "title": "Prompt tokens recomputed after eviction (rolling 24h)",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 59, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(vllm_dashboard_model_prompt_cache_evicted_tokens_total{job=\"$job\",instance=\"$instance\",node=~\"$node\",model=~\"$model\"}[1d])",
+          "legendFormat": "{{node}} · {{model}}"
         }
       ]
     }

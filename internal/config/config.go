@@ -21,11 +21,12 @@ import (
 // Model is one local vLLM or TensorFold server. Set metrics_url or port.
 // The other fields are optional. Discovery fills them where it can.
 type Model struct {
-	Key        string `json:"key,omitempty"`
-	Name       string `json:"name,omitempty"`
-	MetricsURL string `json:"metrics_url,omitempty"`
-	Port       string `json:"port,omitempty"`
-	Unit       string `json:"unit,omitempty"`
+	Key             string `json:"key,omitempty"`
+	Name            string `json:"name,omitempty"`
+	MetricsURL      string `json:"metrics_url,omitempty"`
+	TensorFoldStats bool   `json:"tensorfold_stats,omitempty"`
+	Port            string `json:"port,omitempty"`
+	Unit            string `json:"unit,omitempty"`
 	// UserUnit is true for a unit of a user manager. Discovery sets it from
 	// the cgroup of the process. For a configured unit, the process package
 	// tries the system manager first and then the user manager.

@@ -140,6 +140,7 @@ The old file format still loads:
 | `peers[].key`, `peers[].name`, `peers[].hostname` | Ignored and logged. The peer reports them. |
 | `node.key`, `node.name`, `node.hostname` | Optional. |
 | `node.models[].key`, `name`, `metrics_url`, `port`, `unit` | Optional. Set `port` or `metrics_url`. |
+| `node.models[].tensorfold_stats` | Optional. Read aggregate cache data from `/stats` after a successful scrape. Default: `false`. |
 | `listen`, `node.models` | Optional. |
 
 ### Model discovery
@@ -567,6 +568,7 @@ Labels: `node`, `node_key`.
 | `vllm_dashboard_node_sample_timestamp_seconds` | gauge | Time of the latest host sample |
 | `vllm_dashboard_node_cpu_utilization_ratio` | gauge | CPU use, 0 to 1 |
 | `vllm_dashboard_node_cpu_clock_hertz` | gauge | Average CPU clock |
+| `vllm_dashboard_node_cpu_temperature_celsius` | gauge | Hottest supported Linux CPU thermal zone, if available |
 | `vllm_dashboard_node_gpu_utilization_ratio` | gauge | GPU use, 0 to 1 |
 | `vllm_dashboard_node_gpu_temperature_celsius` | gauge | GPU temperature |
 | `vllm_dashboard_node_gpu_power_watts` | gauge | GPU power |
@@ -611,11 +613,31 @@ Labels: `node`, `node_key`, `model`, `model_key`.
 | `vllm_dashboard_model_prefix_cache_hit_ratio` | gauge | Cumulative prefix-cache hit ratio |
 | `vllm_dashboard_model_prompt_cache_bytes` | gauge | Memory of the kept prompt states (TensorFold only) |
 | `vllm_dashboard_model_prompt_cache_states` | gauge | Number of kept prompt states (TensorFold only) |
+| `vllm_dashboard_model_prompt_cache_eviction_misses_total` | counter | Requests where eviction limited prefix reuse |
+| `vllm_dashboard_model_prompt_cache_evicted_tokens_total` | counter | Prompt tokens computed again because of eviction |
+| `vllm_dashboard_model_prompt_tokens_cached_total` | counter | Prompt tokens restored from cache |
+| `vllm_dashboard_model_prefill_seconds_total` | counter | Sum of request prefill times |
+| `vllm_dashboard_model_prompt_cache_evictions_total` | counter | States evicted from memory (`/stats`) |
+| `vllm_dashboard_model_disk_cache_evictions_total` | counter | States evicted from disk (`/stats`) |
+| `vllm_dashboard_model_disk_cache_held_bytes` | gauge | Disk space in use (`/stats`) |
+| `vllm_dashboard_model_disk_cache_capacity_bytes` | gauge | Disk cache limit (`/stats`) |
+| `vllm_dashboard_model_disk_cache_written_bytes_total` | counter | Disk cache bytes written (`/stats`) |
+| `vllm_dashboard_model_disk_cache_read_bytes_total` | counter | Disk cache bytes read (`/stats`) |
 | `vllm_dashboard_model_speculative_acceptance_ratio` | gauge | Speculative acceptance ratio over the last poll interval |
 | `vllm_dashboard_model_prompt_tokens_total` | counter | Engine prompt tokens; resets when the engine restarts |
 | `vllm_dashboard_model_generation_tokens_total` | counter | Engine generated tokens; resets when the engine restarts |
 | `vllm_dashboard_model_requests_completed_total` | counter | Engine completed requests; resets when the engine restarts |
 | `vllm_dashboard_model_preemptions_total` | counter | Engine preemptions; resets when the engine restarts |
+
+TensorFold reports the effects of eviction on `/metrics`. Count only the
+`evicted` reason. One eviction can affect zero or more later requests.
+The two Grafana panels show rolling 24-hour increases from available samples.
+Missing series mean unavailable data, not zero events.
+
+Enable `tensorfold_stats` only if the agent can read the sibling `/stats`
+endpoint. TensorFold requires `--dashboard` for this route. `--metrics-open`
+does not grant access. Keep access controls in place. A failed stats read
+leaves the other metrics available. Disk writes are not evicted bytes.
 
 When `model_up` is 0, only `model_up` and the two timestamp metrics are
 present for that model. The other model series are not present. They are not set
